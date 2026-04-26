@@ -1,0 +1,289 @@
+--// COMBINED HITBOX + ESP UI (BASE LOGO STYLE)
+
+pcall(function()
+	if game.CoreGui:FindFirstChild("MultiFunctionUI") then
+		game.CoreGui.MultiFunctionUI:Destroy()
+	end
+end)
+
+repeat task.wait() until game:IsLoaded()
+
+--================ SERVICES ================
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local CoreGui = game:GetService("CoreGui")
+
+local LocalPlayer = Players.LocalPlayer
+
+--================ SETTINGS ================
+local DEBUG_COLOR = Color3.fromRGB(0,170,255)
+local MATERIAL = Enum.Material.Neon
+
+local currentSize = 6
+local hitboxEnabled = true
+local espEnabled = true
+
+local HIGHLIGHT_COLOR = Color3.fromRGB(255,80,80)
+local MAX_DISTANCE = 3000
+local UPDATE_RATE = 0.2
+
+--================ UI ================
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "MultiFunctionUI"
+ScreenGui.Parent = CoreGui
+ScreenGui.ResetOnSpawn = false
+
+local MainFrame = Instance.new("Frame")
+MainFrame.Size = UDim2.new(0,300,0,240)
+MainFrame.Position = UDim2.new(0.65,0,0.2,0)
+MainFrame.BackgroundColor3 = Color3.fromRGB(20,20,20)
+MainFrame.BorderSizePixel = 0
+MainFrame.Parent = ScreenGui
+
+local FrameCorner = Instance.new("UICorner")
+FrameCorner.CornerRadius = UDim.new(0,12)
+FrameCorner.Parent = MainFrame
+
+--================ BASE LOGO ================
+local ToggleButton = Instance.new("ImageButton")
+ToggleButton.Parent = ScreenGui
+ToggleButton.Size = UDim2.new(0,70,0,70)
+ToggleButton.Position = UDim2.new(0,40,0,40)
+ToggleButton.BackgroundTransparency = 1
+ToggleButton.Image = "rbxassetid://93595762651250"
+
+local ButtonCorner = Instance.new("UICorner")
+ButtonCorner.CornerRadius = UDim.new(1,0)
+ButtonCorner.Parent = ToggleButton
+
+local Aspect = Instance.new("UIAspectRatioConstraint")
+Aspect.AspectRatio = 1
+Aspect.Parent = ToggleButton
+
+--================ UI ELEMENTS ================
+local HitboxButton = Instance.new("TextButton")
+HitboxButton.Size = UDim2.new(0,240,0,45)
+HitboxButton.Position = UDim2.new(0.5,-120,0,20)
+HitboxButton.Text = "Hitbox: ON"
+HitboxButton.Parent = MainFrame
+
+local ESPButton = Instance.new("TextButton")
+ESPButton.Size = UDim2.new(0,240,0,45)
+ESPButton.Position = UDim2.new(0.5,-120,0,75)
+ESPButton.Text = "ESP: ON"
+ESPButton.Parent = MainFrame
+
+local PlusButton = Instance.new("TextButton")
+PlusButton.Size = UDim2.new(0,50,0,40)
+PlusButton.Position = UDim2.new(0,35,0,145)
+PlusButton.Text = "+"
+PlusButton.Parent = MainFrame
+
+local MinusButton = Instance.new("TextButton")
+MinusButton.Size = UDim2.new(0,50,0,40)
+MinusButton.Position = UDim2.new(1,-85,0,145)
+MinusButton.Text = "-"
+MinusButton.Parent = MainFrame
+
+local SizeLabel = Instance.new("TextLabel")
+SizeLabel.Size = UDim2.new(0,100,0,40)
+SizeLabel.Position = UDim2.new(0.5,-50,0,145)
+SizeLabel.Text = tostring(currentSize)
+SizeLabel.Parent = MainFrame
+
+for _,v in ipairs(MainFrame:GetChildren()) do
+	if v:IsA("TextButton") or v:IsA("TextLabel") then
+		v.BackgroundColor3 = Color3.fromRGB(35,35,35)
+		v.TextColor3 = Color3.new(1,1,1)
+		v.Font = Enum.Font.GothamBold
+		v.TextScaled = true
+
+		local c = Instance.new("UICorner")
+		c.CornerRadius = UDim.new(0,10)
+		c.Parent = v
+	end
+end
+
+--================ HITBOX SYSTEM ================
+local function applyHitbox(player, character)
+	if not hitboxEnabled or player == LocalPlayer or not character then return end
+	local root = character:FindFirstChild("HumanoidRootPart")
+	if not root then return end
+
+	root.Size = Vector3.new(currentSize,currentSize,currentSize)
+	root.Transparency = 0.5
+	root.Color = DEBUG_COLOR
+	root.Material = MATERIAL
+	root.CanCollide = false
+end
+
+local function resetHitbox(player, character)
+	if player == LocalPlayer or not character then return end
+	local root = character:FindFirstChild("HumanoidRootPart")
+	if not root then return end
+
+	root.Size = Vector3.new(2,2,1)
+	root.Transparency = 1
+	root.CanCollide = false
+end
+
+local function refreshHitbox()
+	for _,player in ipairs(Players:GetPlayers()) do
+		if player.Character then
+			applyHitbox(player, player.Character)
+		end
+	end
+end
+
+local function resetAllHitbox()
+	for _,player in ipairs(Players:GetPlayers()) do
+		if player.Character then
+			resetHitbox(player, player.Character)
+		end
+	end
+end
+
+--================ ESP SYSTEM ================
+local ESPCache = {}
+local timeAccumulator = 0
+
+local function createESP(player)
+	if player == LocalPlayer then return end
+	if ESPCache[player] then return end
+
+	local function apply(character)
+		local highlight = Instance.new("Highlight")
+		highlight.FillColor = HIGHLIGHT_COLOR
+		highlight.OutlineColor = Color3.new(1,1,1)
+		highlight.FillTransparency = 0.5
+		highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+		highlight.Adornee = character
+		highlight.Enabled = espEnabled
+		highlight.Parent = character
+
+		ESPCache[player] = highlight
+	end
+
+	if player.Character then
+		apply(player.Character)
+	end
+
+	player.CharacterAdded:Connect(apply)
+end
+
+for _,player in ipairs(Players:GetPlayers()) do
+	createESP(player)
+
+	player.CharacterAdded:Connect(function(char)
+		if hitboxEnabled then
+			applyHitbox(player, char)
+		end
+	end)
+end
+
+Players.PlayerAdded:Connect(function(player)
+	createESP(player)
+
+	player.CharacterAdded:Connect(function(char)
+		if hitboxEnabled then
+			applyHitbox(player, char)
+		end
+	end)
+end)
+
+RunService.RenderStepped:Connect(function(dt)
+	timeAccumulator += dt
+	if timeAccumulator < UPDATE_RATE then return end
+	timeAccumulator = 0
+
+	local myChar = LocalPlayer.Character
+	if not myChar then return end
+	local myHRP = myChar:FindFirstChild("HumanoidRootPart")
+	if not myHRP then return end
+
+	for player,highlight in pairs(ESPCache) do
+		if player.Character and player.Character:FindFirstChild("HumanoidRootPart") then
+			local dist = (player.Character.HumanoidRootPart.Position - myHRP.Position).Magnitude
+			highlight.Enabled = espEnabled and dist <= MAX_DISTANCE
+		end
+	end
+end)
+
+--================ BUTTON LOGIC ================
+HitboxButton.MouseButton1Click:Connect(function()
+	hitboxEnabled = not hitboxEnabled
+	HitboxButton.Text = hitboxEnabled and "Hitbox: ON" or "Hitbox: OFF"
+
+	if hitboxEnabled then
+		refreshHitbox()
+	else
+		resetAllHitbox()
+	end
+end)
+
+ESPButton.MouseButton1Click:Connect(function()
+	espEnabled = not espEnabled
+	ESPButton.Text = espEnabled and "ESP: ON" or "ESP: OFF"
+
+	for _,highlight in pairs(ESPCache) do
+		if highlight then
+			highlight.Enabled = espEnabled
+		end
+	end
+end)
+
+PlusButton.MouseButton1Click:Connect(function()
+	if hitboxEnabled then
+		currentSize += 1
+		SizeLabel.Text = tostring(currentSize)
+		refreshHitbox()
+	end
+end)
+
+MinusButton.MouseButton1Click:Connect(function()
+	if hitboxEnabled then
+		currentSize = math.max(1,currentSize-1)
+		SizeLabel.Text = tostring(currentSize)
+		refreshHitbox()
+	end
+end)
+
+ToggleButton.MouseButton1Click:Connect(function()
+	MainFrame.Visible = not MainFrame.Visible
+end)
+
+--================ DRAG SYSTEM ================
+local function makeDraggable(gui)
+	local dragging = false
+	local dragStart, startPos
+
+	gui.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 then
+			dragging = true
+			dragStart = input.Position
+			startPos = gui.Position
+		end
+	end)
+
+	UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 then
+			dragging = false
+		end
+	end)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
+			local delta = input.Position - dragStart
+			gui.Position = UDim2.new(
+				startPos.X.Scale,
+				startPos.X.Offset + delta.X,
+				startPos.Y.Scale,
+				startPos.Y.Offset + delta.Y
+			)
+		end
+	end)
+end
+
+makeDraggable(MainFrame)
+makeDraggable(ToggleButton)
