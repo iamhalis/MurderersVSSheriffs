@@ -7,79 +7,83 @@ end)
 repeat task.wait() until game:IsLoaded()
 
 --================ SERVICES ================
-	local Players = game:GetService("Players")
-	local RunService = game:GetService("RunService")
-	local UserInputService = game:GetService("UserInputService")
-	local TweenService = game:GetService("TweenService")
-	local Lighting = game:GetService("Lighting")
-	local Workspace = game:GetService("Workspace")
-	local CoreGui = game:GetService("CoreGui")
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local Lighting = game:GetService("Lighting")
+local Workspace = game:GetService("Workspace")
+local CoreGui = game:GetService("CoreGui")
 
-	local LocalPlayer = Players.LocalPlayer
+local LocalPlayer = Players.LocalPlayer
+
 --================ SETTINGS ================
 local DEBUG_COLOR = Color3.fromRGB(0,170,255)
 local MATERIAL = Enum.Material.Neon
 
 local currentSize = 6
+local currentTransparency = 0.5
 local hitboxEnabled = true
 local espEnabled = true
 
 local HIGHLIGHT_COLOR = Color3.fromRGB(255,80,80)
 local MAX_DISTANCE = 3000
 local UPDATE_RATE = 0.2
-	--// ===== NOTIFICATION =====
-	local function showNotification()
-		local gui = Instance.new("ScreenGui")
-		gui.Name = "HalisNotify"
-		gui.ResetOnSpawn = false
-		gui.Parent = game.CoreGui
 
-		local frame = Instance.new("Frame")
-		frame.Size = UDim2.new(0, 260, 0, 60)
-		frame.Position = UDim2.new(0.5, -130, 0.1, 0)
-		frame.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
-		frame.BackgroundTransparency = 0.35
-		frame.BorderSizePixel = 0
-		frame.Parent = gui
+--================ NOTIFICATION ================
+local function showNotification()
+	local gui = Instance.new("ScreenGui")
+	gui.Name = "HalisNotify"
+	gui.ResetOnSpawn = false
+	gui.Parent = CoreGui
 
-		local corner = Instance.new("UICorner", frame)
-		corner.CornerRadius = UDim.new(0, 12)
+	local frame = Instance.new("Frame")
+	frame.Size = UDim2.new(0,260,0,60)
+	frame.Position = UDim2.new(0.5,-130,0.1,0)
+	frame.BackgroundColor3 = Color3.fromRGB(0,0,0)
+	frame.BackgroundTransparency = 0.35
+	frame.BorderSizePixel = 0
+	frame.Parent = gui
 
-		local text = Instance.new("TextLabel")
-		text.Size = UDim2.new(1, 0, 1, 0)
-		text.BackgroundTransparency = 1
-		text.Text = "Script by @iamhalis"
-		text.TextColor3 = Color3.fromRGB(255, 255, 255)
-		text.TextScaled = true
-		text.Font = Enum.Font.GothamBold
-		text.Parent = frame
+	local corner = Instance.new("UICorner", frame)
+	corner.CornerRadius = UDim.new(0,12)
 
-		frame.BackgroundTransparency = 1
-		text.TextTransparency = 1
+	local text = Instance.new("TextLabel")
+	text.Size = UDim2.new(1,0,1,0)
+	text.BackgroundTransparency = 1
+	text.Text = "Script by @iamhalis"
+	text.TextColor3 = Color3.fromRGB(255,255,255)
+	text.TextScaled = true
+	text.Font = Enum.Font.GothamBold
+	text.Parent = frame
 
+	frame.BackgroundTransparency = 1
+	text.TextTransparency = 1
+
+	TweenService:Create(frame, TweenInfo.new(0.35), {
+		BackgroundTransparency = 0.35
+	}):Play()
+
+	TweenService:Create(text, TweenInfo.new(0.35), {
+		TextTransparency = 0
+	}):Play()
+
+	task.delay(3, function()
 		TweenService:Create(frame, TweenInfo.new(0.35), {
-			BackgroundTransparency = 0.35
+			BackgroundTransparency = 1
 		}):Play()
 
 		TweenService:Create(text, TweenInfo.new(0.35), {
-			TextTransparency = 0
+			TextTransparency = 1
 		}):Play()
 
-		task.delay(3, function()
-			TweenService:Create(frame, TweenInfo.new(0.35), {
-				BackgroundTransparency = 1
-			}):Play()
+		task.wait(0.4)
+		gui:Destroy()
+	end)
+end
 
-			TweenService:Create(text, TweenInfo.new(0.35), {
-				TextTransparency = 1
-			}):Play()
+showNotification()
 
-			task.wait(0.4)
-			gui:Destroy()
-		end)
-	end
-
-	showNotification()
 --================ UI ================
 local ScreenGui = Instance.new("ScreenGui")
 ScreenGui.Name = "MultiFunctionUI"
@@ -87,15 +91,13 @@ ScreenGui.Parent = CoreGui
 ScreenGui.ResetOnSpawn = false
 
 local MainFrame = Instance.new("Frame")
-MainFrame.Size = UDim2.new(0,300,0,240)
+MainFrame.Size = UDim2.new(0,300,0,280)
 MainFrame.Position = UDim2.new(0.65,0,0.2,0)
 MainFrame.BackgroundColor3 = Color3.fromRGB(20,20,20)
 MainFrame.BorderSizePixel = 0
 MainFrame.Parent = ScreenGui
 
-local FrameCorner = Instance.new("UICorner")
-FrameCorner.CornerRadius = UDim.new(0,12)
-FrameCorner.Parent = MainFrame
+Instance.new("UICorner", MainFrame).CornerRadius = UDim.new(0,12)
 
 --================ BASE LOGO ================
 local ToggleButton = Instance.new("ImageButton")
@@ -105,38 +107,32 @@ ToggleButton.Position = UDim2.new(0,40,0,40)
 ToggleButton.BackgroundTransparency = 1
 ToggleButton.Image = "rbxassetid://93595762651250"
 
-local ButtonCorner = Instance.new("UICorner")
-ButtonCorner.CornerRadius = UDim.new(1,0)
-ButtonCorner.Parent = ToggleButton
+Instance.new("UICorner", ToggleButton).CornerRadius = UDim.new(1,0)
 
-local Aspect = Instance.new("UIAspectRatioConstraint")
-Aspect.AspectRatio = 1
-Aspect.Parent = ToggleButton
+--================ BUTTONS ================
+local function createButton(text, posY)
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(0,240,0,45)
+	btn.Position = UDim2.new(0.5,-120,0,posY)
+	btn.Text = text
+	btn.BackgroundColor3 = Color3.fromRGB(35,35,35)
+	btn.TextColor3 = Color3.new(1,1,1)
+	btn.Font = Enum.Font.GothamBold
+	btn.TextScaled = true
+	btn.Parent = MainFrame
+	Instance.new("UICorner", btn).CornerRadius = UDim.new(0,10)
+	return btn
+end
 
---================ UI ELEMENTS ================
-local HitboxButton = Instance.new("TextButton")
-HitboxButton.Size = UDim2.new(0,240,0,45)
-HitboxButton.Position = UDim2.new(0.5,-120,0,20)
-HitboxButton.Text = "Hitbox: ON"
-HitboxButton.Parent = MainFrame
-
-local ESPButton = Instance.new("TextButton")
-ESPButton.Size = UDim2.new(0,240,0,45)
-ESPButton.Position = UDim2.new(0.5,-120,0,75)
-ESPButton.Text = "ESP: ON"
-ESPButton.Parent = MainFrame
-
-local PlusButton = Instance.new("TextButton")
+local HitboxButton = createButton("Hitbox: ON",20)
+local ESPButton = createButton("ESP: ON",75)
+local PlusButton = createButton("+",145)
 PlusButton.Size = UDim2.new(0,50,0,40)
 PlusButton.Position = UDim2.new(0,35,0,145)
-PlusButton.Text = "+"
-PlusButton.Parent = MainFrame
 
-local MinusButton = Instance.new("TextButton")
+local MinusButton = createButton("-",145)
 MinusButton.Size = UDim2.new(0,50,0,40)
 MinusButton.Position = UDim2.new(1,-85,0,145)
-MinusButton.Text = "-"
-MinusButton.Parent = MainFrame
 
 local SizeLabel = Instance.new("TextBox")
 SizeLabel.Size = UDim2.new(0,100,0,40)
@@ -144,41 +140,47 @@ SizeLabel.Position = UDim2.new(0.5,-50,0,145)
 SizeLabel.Text = tostring(currentSize)
 SizeLabel.ClearTextOnFocus = false
 SizeLabel.PlaceholderText = "Size"
+SizeLabel.BackgroundColor3 = Color3.fromRGB(0,0,0)
+SizeLabel.TextColor3 = Color3.fromRGB(255,255,255)
+SizeLabel.Font = Enum.Font.GothamBold
+SizeLabel.TextScaled = true
 SizeLabel.Parent = MainFrame
+Instance.new("UICorner", SizeLabel).CornerRadius = UDim.new(0,10)
 
-for _,v in ipairs(MainFrame:GetChildren()) do
-	if v:IsA("TextButton") or v:IsA("TextLabel") then
-		v.BackgroundColor3 = Color3.fromRGB(35,35,35)
-		v.TextColor3 = Color3.new(1,1,1)
-		v.Font = Enum.Font.GothamBold
-		v.TextScaled = true
+--================ SLIDER ================
+local SliderBar = Instance.new("Frame")
+SliderBar.Size = UDim2.new(0,200,0,8)
+SliderBar.Position = UDim2.new(0.5,-100,0,230)
+SliderBar.BackgroundColor3 = Color3.fromRGB(50,50,50)
+SliderBar.BorderSizePixel = 0
+SliderBar.Parent = MainFrame
+Instance.new("UICorner", SliderBar).CornerRadius = UDim.new(1,0)
 
-		local c = Instance.new("UICorner")
-		c.CornerRadius = UDim.new(0,10)
-		c.Parent = v
-	end
-end
+local SliderFill = Instance.new("Frame")
+SliderFill.Size = UDim2.new(1-currentTransparency,0,1,0)
+SliderFill.BackgroundColor3 = Color3.fromRGB(255,255,255)
+SliderFill.BorderSizePixel = 0
+SliderFill.Parent = SliderBar
+Instance.new("UICorner", SliderFill).CornerRadius = UDim.new(1,0)
 
---================ HITBOX SYSTEM ================
+local SliderKnob = Instance.new("Frame")
+SliderKnob.Size = UDim2.new(0,16,0,16)
+SliderKnob.Position = UDim2.new(1-currentTransparency,-8,0.5,-8)
+SliderKnob.BackgroundColor3 = Color3.fromRGB(255,255,255)
+SliderKnob.BorderSizePixel = 0
+SliderKnob.Parent = SliderBar
+Instance.new("UICorner", SliderKnob).CornerRadius = UDim.new(1,0)
+
+--================ SYSTEMS ================
 local function applyHitbox(player, character)
-	if not hitboxEnabled or player == LocalPlayer or not character then return end
-	local root = character:FindFirstChild("HumanoidRootPart")
+	if not hitboxEnabled or player == LocalPlayer then return end
+	local root = character and character:FindFirstChild("HumanoidRootPart")
 	if not root then return end
 
 	root.Size = Vector3.new(currentSize,currentSize,currentSize)
-	root.Transparency = 0.5
+	root.Transparency = currentTransparency
 	root.Color = DEBUG_COLOR
 	root.Material = MATERIAL
-	root.CanCollide = false
-end
-
-local function resetHitbox(player, character)
-	if player == LocalPlayer or not character then return end
-	local root = character:FindFirstChild("HumanoidRootPart")
-	if not root then return end
-
-	root.Size = Vector3.new(2,2,1)
-	root.Transparency = 1
 	root.CanCollide = false
 end
 
@@ -190,79 +192,28 @@ local function refreshHitbox()
 	end
 end
 
-local function resetAllHitbox()
-	for _,player in ipairs(Players:GetPlayers()) do
-		if player.Character then
-			resetHitbox(player, player.Character)
-		end
-	end
-end
-
---================ ESP SYSTEM ================
-local ESPCache = {}
-local timeAccumulator = 0
-
 local function createESP(player)
 	if player == LocalPlayer then return end
-	if ESPCache[player] then return end
-
 	local function apply(character)
-		local highlight = Instance.new("Highlight")
-		highlight.FillColor = HIGHLIGHT_COLOR
-		highlight.OutlineColor = Color3.new(1,1,1)
-		highlight.FillTransparency = 0.5
-		highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-		highlight.Adornee = character
-		highlight.Enabled = espEnabled
-		highlight.Parent = character
-
-		ESPCache[player] = highlight
+		if character:FindFirstChildOfClass("Highlight") then return end
+		local hl = Instance.new("Highlight")
+		hl.FillColor = HIGHLIGHT_COLOR
+		hl.OutlineColor = Color3.new(1,1,1)
+		hl.FillTransparency = 0.5
+		hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+		hl.Enabled = espEnabled
+		hl.Parent = character
 	end
 
-	if player.Character then
-		apply(player.Character)
-	end
-
+	if player.Character then apply(player.Character) end
 	player.CharacterAdded:Connect(apply)
 end
 
 for _,player in ipairs(Players:GetPlayers()) do
 	createESP(player)
-
-	player.CharacterAdded:Connect(function(char)
-		if hitboxEnabled then
-			applyHitbox(player, char)
-		end
-	end)
 end
 
-Players.PlayerAdded:Connect(function(player)
-	createESP(player)
-
-	player.CharacterAdded:Connect(function(char)
-		if hitboxEnabled then
-			applyHitbox(player, char)
-		end
-	end)
-end)
-
-RunService.RenderStepped:Connect(function(dt)
-	timeAccumulator += dt
-	if timeAccumulator < UPDATE_RATE then return end
-	timeAccumulator = 0
-
-	local myChar = LocalPlayer.Character
-	if not myChar then return end
-	local myHRP = myChar:FindFirstChild("HumanoidRootPart")
-	if not myHRP then return end
-
-	for player,highlight in pairs(ESPCache) do
-		if player.Character and player.Character:FindFirstChild("HumanoidRootPart") then
-			local dist = (player.Character.HumanoidRootPart.Position - myHRP.Position).Magnitude
-			highlight.Enabled = espEnabled and dist <= MAX_DISTANCE
-		end
-	end
-end)
+Players.PlayerAdded:Connect(createESP)
 
 --================ BUTTON LOGIC ================
 HitboxButton.MouseButton1Click:Connect(function()
@@ -272,7 +223,15 @@ HitboxButton.MouseButton1Click:Connect(function()
 	if hitboxEnabled then
 		refreshHitbox()
 	else
-		resetAllHitbox()
+		for _,player in ipairs(Players:GetPlayers()) do
+			if player.Character and player ~= LocalPlayer then
+				local root = player.Character:FindFirstChild("HumanoidRootPart")
+				if root then
+					root.Size = Vector3.new(2,2,1)
+					root.Transparency = 1
+				end
+			end
+		end
 	end
 end)
 
@@ -280,24 +239,32 @@ ESPButton.MouseButton1Click:Connect(function()
 	espEnabled = not espEnabled
 	ESPButton.Text = espEnabled and "ESP: ON" or "ESP: OFF"
 
-	for _,highlight in pairs(ESPCache) do
-		if highlight then
-			highlight.Enabled = espEnabled
+	for _,player in ipairs(Players:GetPlayers()) do
+		if player.Character then
+			local hl = player.Character:FindFirstChildOfClass("Highlight")
+			if hl then
+				hl.Enabled = espEnabled
+			end
 		end
 	end
 end)
 
 PlusButton.MouseButton1Click:Connect(function()
-	if hitboxEnabled then
-		currentSize += 1
-		SizeLabel.Text = tostring(currentSize)
-		refreshHitbox()
-	end
+	currentSize += 1
+	SizeLabel.Text = tostring(currentSize)
+	refreshHitbox()
 end)
 
 MinusButton.MouseButton1Click:Connect(function()
-	if hitboxEnabled then
-		currentSize = math.max(1,currentSize-1)
+	currentSize = math.max(1,currentSize-1)
+	SizeLabel.Text = tostring(currentSize)
+	refreshHitbox()
+end)
+
+SizeLabel.FocusLost:Connect(function()
+	local value = tonumber(SizeLabel.Text)
+	if value then
+		currentSize = math.clamp(math.floor(value),1,50)
 		SizeLabel.Text = tostring(currentSize)
 		refreshHitbox()
 	end
@@ -306,18 +273,34 @@ end)
 ToggleButton.MouseButton1Click:Connect(function()
 	MainFrame.Visible = not MainFrame.Visible
 end)
-SizeLabel.FocusLost:Connect(function(enterPressed)
-	local value = tonumber(SizeLabel.Text)
 
-	if value then
-		currentSize = math.clamp(math.floor(value), 1, 50)
-		SizeLabel.Text = tostring(currentSize)
+--================ SLIDER LOGIC ================
+local draggingSlider = false
 
-		if hitboxEnabled then
-			refreshHitbox()
-		end
-	else
-		SizeLabel.Text = tostring(currentSize)
+SliderBar.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 then
+		draggingSlider = true
+	end
+end)
+
+UserInputService.InputEnded:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 then
+		draggingSlider = false
+	end
+end)
+
+UserInputService.InputChanged:Connect(function(input)
+	if draggingSlider and input.UserInputType == Enum.UserInputType.MouseMovement then
+		local relativeX = math.clamp(
+			(input.Position.X - SliderBar.AbsolutePosition.X) / SliderBar.AbsoluteSize.X,
+			0,1
+		)
+
+		currentTransparency = 1 - relativeX
+		SliderFill.Size = UDim2.new(relativeX,0,1,0)
+		SliderKnob.Position = UDim2.new(relativeX,-8,0.5,-8)
+
+		refreshHitbox()
 	end
 end)
 --================ DRAG SYSTEM ================
