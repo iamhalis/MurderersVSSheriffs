@@ -1,5 +1,3 @@
---// COMBINED HITBOX + ESP UI (BASE LOGO STYLE)
-
 pcall(function()
 	if game.CoreGui:FindFirstChild("MultiFunctionUI") then
 		game.CoreGui.MultiFunctionUI:Destroy()
@@ -140,10 +138,12 @@ MinusButton.Position = UDim2.new(1,-85,0,145)
 MinusButton.Text = "-"
 MinusButton.Parent = MainFrame
 
-local SizeLabel = Instance.new("TextLabel")
+local SizeLabel = Instance.new("TextBox")
 SizeLabel.Size = UDim2.new(0,100,0,40)
 SizeLabel.Position = UDim2.new(0.5,-50,0,145)
 SizeLabel.Text = tostring(currentSize)
+SizeLabel.ClearTextOnFocus = false
+SizeLabel.PlaceholderText = "Size"
 SizeLabel.Parent = MainFrame
 
 for _,v in ipairs(MainFrame:GetChildren()) do
@@ -306,7 +306,20 @@ end)
 ToggleButton.MouseButton1Click:Connect(function()
 	MainFrame.Visible = not MainFrame.Visible
 end)
+SizeLabel.FocusLost:Connect(function(enterPressed)
+	local value = tonumber(SizeLabel.Text)
 
+	if value then
+		currentSize = math.clamp(math.floor(value), 1, 50)
+		SizeLabel.Text = tostring(currentSize)
+
+		if hitboxEnabled then
+			refreshHitbox()
+		end
+	else
+		SizeLabel.Text = tostring(currentSize)
+	end
+end)
 --================ DRAG SYSTEM ================
 local function makeDraggable(gui)
 	local dragging = false
