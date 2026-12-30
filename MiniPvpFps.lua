@@ -1,5 +1,5 @@
--- MiniPvpFps.lua — Standalone: Boost FPS + Auto Aimbot (Select Player) + Hitbox + Highlight ESP + Logo Toggle
--- Clean, lightweight, zero external UI/key dependencies.
+-- MiniPvpFps.lua — Standalone: Boost FPS + Highlight ESP + Hitbox + Logo Toggle
+-- Lightweight, zero external UI/key dependencies.
 
 local genv = typeof(getgenv) == "function" and getgenv() or _G
 if type(genv.__MINI_PVP_FPS_CLEANUP) == "function" then
@@ -7,7 +7,6 @@ if type(genv.__MINI_PVP_FPS_CLEANUP) == "function" then
 end
 
 local Players = game:GetService("Players")
-local RunService = game:GetService("RunService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local UserInputService = game:GetService("UserInputService")
 local Lighting = game:GetService("Lighting")
@@ -24,14 +23,10 @@ local LOGO_IMAGE = "rbxassetid://93595762651250"
 local HITBOX_COLOR = Color3.fromRGB(0, 170, 255)
 local HITBOX_MATERIAL = Enum.Material.Neon
 local ESP_COLOR = Color3.fromRGB(255, 80, 80)
-local ESP_SELECTED_COLOR = Color3.fromRGB(255, 215, 64)
 
 local State = {
-    BoostFps = false,
-    AutoAimbot = false,
-    AimMethod = "Select Player", -- "Select Player" | "Target nearest Player" | "Target lowest HP Player"
-    LowHpRange = 350,
-    SelectedPlayer = nil,
+    BoostMode = "OFF", -- "OFF" | "Normal" | "Ultra"
+    BoostRunId = 0,
     EspPlayer = false,
     Hitbox = false,
     HitboxSize = 6,
@@ -41,21 +36,14 @@ local State = {
     PlayerCharConns = {},
     EspEntries = {},
     OriginalRoots = {},
-    WorldOriginConn = nil,
+    WorkspaceBoostConn = nil,
 }
-
-genv.__MINI_AIMBOT_STATE = State
 
 local function addConn(conn)
     if conn then
         table.insert(State.Connections, conn)
     end
     return conn
-end
-
-local function getLocalRoot()
-    local char = LocalPlayer.Character
-    return char and char:FindFirstChild("HumanoidRootPart")
 end
 
 local function getPlayerCharacter(player)
@@ -70,220 +58,103 @@ local function getPlayerCharacter(player)
     return char
 end
 
-local function isEnemyPlayer(player)
-    if not player or player == LocalPlayer then
-        return false
-    end
-    local myTeam = LocalPlayer.Team
-    local theirTeam = player.Team
-    local marines = game:GetService("Teams"):FindFirstChild("Marines")
-    if marines and myTeam == marines and theirTeam == marines then
-        return false
-    end
-    return true
-end
-
-local function getAimbotTarget()
-    if State.AimMethod == "Select Player" then
-        if not State.SelectedPlayer or State.SelectedPlayer == "" then
-            return nil
-        end
-        local plr = Players:FindFirstChild(State.SelectedPlayer)
-        if not plr or plr == LocalPlayer then
-            return nil
-        end
-        local char = getPlayerCharacter(plr)
-        if not char then
-            return nil
-        end
-        local root = char:FindFirstChild("HumanoidRootPart")
-        local hum = char:FindFirstChildOfClass("Humanoid")
-        if root and hum and hum.Health > 0 then
-            return char, root, hum
-        end
-        return nil
-    end
-
-    local localRoot = getLocalRoot()
-    if not localRoot then
-        return nil
-    end
-
-    local lowestMode = (State.AimMethod == "Target lowest HP Player")
-    local bestNearestDist = math.huge
-    local nearestChar, nearestRoot, nearestHum
-    local bestLowHp = math.huge
-    local lowChar, lowRoot, lowHum
-
-    for _, plr in ipairs(Players:GetPlayers()) do
-        if isEnemyPlayer(plr) then
-            local char = getPlayerCharacter(plr)
-            local root = char and char:FindFirstChild("HumanoidRootPart")
-            local hum = char and char:FindFirstChildOfClass("Humanoid")
-            if root and hum and hum.Health > 0 then
-                local dist = (localRoot.Position - root.Position).Magnitude
-                if dist < bestNearestDist then
-                    bestNearestDist = dist
-                    nearestChar, nearestRoot, nearestHum = char, root, hum
-                end
-                if lowestMode and dist <= State.LowHpRange and hum.Health < bestLowHp then
-                    bestLowHp = hum.Health
-                    lowChar, lowRoot, lowHum = char, root, hum
-                end
-            end
-        end
-    end
-
-    if lowChar then
-        return lowChar, lowRoot, lowHum
-    end
-    return nearestChar, nearestRoot, nearestHum
-end
-
-local function isValidCFrame(cf)
-    if typeof(cf) ~= "CFrame" then
-        return false
-    end
-    local p = cf.Position
-    return p.X == p.X and p.Y == p.Y and p.Z == p.Z
-end
-
-local function buildAimCFrame(root)
-    local pos = root.Position
-    local vel = root.AssemblyLinearVelocity or root.Velocity or Vector3.zero
-    if vel.Magnitude > 0.01 then
-        local look = pos + vel * 2
-        local cf = CFrame.new(pos, look)
-        if isValidCFrame(cf) then
-            return cf
-        end
-    end
-    return CFrame.new(pos)
-end
-
--- Always point global hooks to the latest script run (prevents stale closures on re-execute)
-genv.__MINI_GET_AIMBOT_TARGET = getAimbotTarget
-genv.__MINI_BUILD_AIM_CF = buildAimCFrame
-genv.__MINI_IS_VALID_CF = isValidCFrame
-
--- Setup Blox Fruits Mouse & Remote/CombatUtil/PlayerMouse hooks once
-local MouseModule
-local function getMouseModule()
-    if MouseModule then
-        return MouseModule
-    end
-    local m = ReplicatedStorage:FindFirstChild("Mouse")
-    if m then
-        local ok, mod = pcall(require, m)
-        if ok and type(mod) == "table" then
-            MouseModule = mod
-        end
-    end
-    return MouseModule
-end
-getMouseModule()
-
-if not genv.__MINI_AIMBOT_HOOKED then
-    genv.__MINI_AIMBOT_HOOKED = true
-
-    if typeof(getrawmetatable) == "function" and typeof(setreadonly) == "function"
-        and typeof(newcclosure) == "function" and typeof(getnamecallmethod) == "function"
-    then
+-- Boost FPS implementation (Normal & Ultra modes, no duplicate Map scan)
+local function disconnectBoostConn()
+    if State.WorkspaceBoostConn then
         pcall(function()
-            local mt = getrawmetatable(game)
-            local oldNamecall = mt.__namecall
-            setreadonly(mt, false)
-            mt.__namecall = newcclosure(function(self, ...)
-                local method = getnamecallmethod()
-                local curState = genv.__MINI_AIMBOT_STATE
-                if method == "FireServer" and self and self.Name == "RemoteEvent"
-                    and curState and not curState.Destroyed and curState.AutoAimbot
-                then
-                    local resolver = genv.__MINI_GET_AIMBOT_TARGET
-                    local aimCF = genv.AimPos
-                    if (not aimCF or not (genv.__MINI_IS_VALID_CF and genv.__MINI_IS_VALID_CF(aimCF))) and resolver then
-                        local _, root = resolver()
-                        if root and genv.__MINI_BUILD_AIM_CF then
-                            aimCF = genv.__MINI_BUILD_AIM_CF(root)
-                            genv.AimPos = aimCF
-                        end
-                    end
-                    if aimCF and genv.__MINI_IS_VALID_CF and genv.__MINI_IS_VALID_CF(aimCF) then
-                        local args = { ... }
-                        if #args == 1 then
-                            if typeof(args[1]) == "Vector3" then
-                                args[1] = aimCF.Position
-                                return oldNamecall(self, unpack(args))
-                            elseif typeof(args[1]) == "CFrame" then
-                                args[1] = aimCF
-                                return oldNamecall(self, unpack(args))
-                            end
-                        end
-                    end
-                end
-                return oldNamecall(self, ...)
-            end)
-            setreadonly(mt, true)
+            State.WorkspaceBoostConn:Disconnect()
         end)
-
-        -- Also hook LocalPlayer:GetMouse().Hit / Target for skills & weapons reading PlayerMouse directly
-        pcall(function()
-            local pMouse = LocalPlayer:GetMouse()
-            local mMeta = getrawmetatable(pMouse)
-            local oldIndex = mMeta and mMeta.__index
-            if type(oldIndex) == "function" then
-                setreadonly(mMeta, false)
-                mMeta.__index = newcclosure(function(self, key)
-                    local curState = genv.__MINI_AIMBOT_STATE
-                    if self == pMouse and curState and not curState.Destroyed and curState.AutoAimbot
-                        and (key == "Hit" or key == "Target")
-                    then
-                        local resolver = genv.__MINI_GET_AIMBOT_TARGET
-                        if resolver then
-                            local char, root = resolver()
-                            if root then
-                                if key == "Hit" then
-                                    return CFrame.new(root.Position)
-                                end
-                                return root or char
-                            end
-                        end
-                    end
-                    return oldIndex(self, key)
-                end)
-                setreadonly(mMeta, true)
-            end
-        end)
+        State.WorkspaceBoostConn = nil
     end
+end
+
+local function applyBoostFps(mode)
+    State.BoostRunId += 1
+    local runId = State.BoostRunId
+    if mode == "OFF" or State.Destroyed then
+        disconnectBoostConn()
+        return
+    end
+    local isUltra = (mode == "Ultra")
 
     task.spawn(function()
-        local modules = ReplicatedStorage:FindFirstChild("Modules")
-        local cuMod = modules and modules:FindFirstChild("CombatUtil")
-        if cuMod then
-            pcall(function()
-                local CombatUtil = require(cuMod)
-                if type(CombatUtil) == "table" and type(CombatUtil.GetTargetPosition) == "function" then
-                    local oldGetTarget = CombatUtil.GetTargetPosition
-                    CombatUtil.GetTargetPosition = function(...)
-                        local curState = genv.__MINI_AIMBOT_STATE
-                        local resolver = genv.__MINI_GET_AIMBOT_TARGET
-                        if curState and not curState.Destroyed and curState.AutoAimbot and resolver then
-                            local _, root = resolver()
-                            if root then
-                                return root.Position
-                            end
-                        end
-                        return oldGetTarget(...)
+        local smoothPlastic = Enum.Material.SmoothPlastic
+        local plastic = Enum.Material.Plastic
+        local myChar = LocalPlayer.Character
+
+        local function isOtherPlayerCosmetic(inst)
+            if not inst or not inst.Parent then
+                return false
+            end
+            local model = inst:FindFirstAncestorOfClass("Model")
+            if not model or model == myChar then
+                return false
+            end
+            return model:FindFirstChildOfClass("Humanoid") ~= nil and Players:FindFirstChild(model.Name) ~= nil
+        end
+
+        local function simplifyInstance(inst)
+            if inst:IsA("BasePart") and inst.Name == "HumanoidRootPart" and State.Hitbox then
+                return
+            end
+            if inst:IsA("SurfaceAppearance") then
+                pcall(inst.Destroy, inst)
+                return
+            end
+            if isUltra and (inst:IsA("Shirt") or inst:IsA("Pants") or inst:IsA("ShirtGraphic") or inst:IsA("CharacterMesh")) then
+                if isOtherPlayerCosmetic(inst) then
+                    pcall(inst.Destroy, inst)
+                end
+                return
+            end
+            if inst:IsA("MeshPart") then
+                inst.Material = plastic
+                inst.Reflectance = 0
+                inst.CastShadow = false
+                if isUltra then
+                    pcall(function()
+                        inst.TextureID = ""
+                    end)
+                    if inst:FindFirstAncestorOfClass("Accessory") and isOtherPlayerCosmetic(inst) then
+                        inst.LocalTransparencyModifier = 1
                     end
                 end
-            end)
+            elseif inst:IsA("BasePart") then
+                inst.Material = smoothPlastic
+                inst.Reflectance = 0
+                inst.CastShadow = false
+                if isUltra and inst:FindFirstAncestorOfClass("Accessory") and isOtherPlayerCosmetic(inst) then
+                    inst.LocalTransparencyModifier = 1
+                end
+            elseif inst:IsA("Decal") or inst:IsA("Texture") then
+                if inst:GetAttribute("Offset") then
+                    return
+                end
+                inst.Transparency = 1
+            elseif inst:IsA("ParticleEmitter") then
+                if inst.Parent and inst.Parent.Name ~= "RelicFire" then
+                    inst.Enabled = false
+                    inst.Rate = 0
+                    inst.Lifetime = NumberRange.new(0)
+                end
+            elseif inst:IsA("Trail") then
+                if inst.Parent and inst.Parent.Name ~= "RelicFire" then
+                    inst.Enabled = false
+                    inst.Lifetime = NumberRange.new(0)
+                end
+            elseif inst:IsA("Beam") then
+                inst.Enabled = false
+            elseif inst:IsA("Explosion") then
+                inst.BlastPressure = 1
+                inst.BlastRadius = 1
+                inst.Visible = false
+            elseif inst:IsA("Fire") or inst:IsA("Smoke") or inst:IsA("Sparkles")
+                or inst:IsA("PointLight") or inst:IsA("SpotLight") or inst:IsA("SurfaceLight")
+            then
+                inst.Enabled = false
+            end
         end
-    end)
-end
 
--- Boost FPS implementation
-local function applyBoostFps()
-    task.spawn(function()
         pcall(function()
             local terrain = workspace:FindFirstChildOfClass("Terrain")
             if terrain then
@@ -291,15 +162,32 @@ local function applyBoostFps()
                 terrain.WaterWaveSpeed = 0
                 terrain.WaterReflectance = 0
                 terrain.WaterTransparency = 0
+                local clouds = terrain:FindFirstChildOfClass("Clouds")
+                if clouds then
+                    clouds.Enabled = false
+                end
+                if isUltra and typeof(sethiddenproperty) == "function" then
+                    pcall(sethiddenproperty, terrain, "Decoration", false)
+                end
             end
+
             Lighting.GlobalShadows = false
             Lighting.FogEnd = 9000000000
             Lighting.Brightness = 1
             Lighting.ClockTime = 14
             Lighting.OutdoorAmbient = Color3.fromRGB(128, 128, 128)
+            pcall(function()
+                Lighting.EnvironmentDiffuseScale = 0
+                Lighting.EnvironmentSpecularScale = 0
+            end)
+
             for _, child in ipairs(Lighting:GetChildren()) do
                 if child:IsA("Sky") then
                     child:Destroy()
+                elseif child:IsA("Atmosphere") then
+                    child.Density = 0
+                    child.Glare = 0
+                    child.Haze = 0
                 elseif child:IsA("BlurEffect") or child:IsA("SunRaysEffect") or child:IsA("ColorCorrectionEffect")
                     or child:IsA("BloomEffect") or child:IsA("DepthOfFieldEffect")
                 then
@@ -318,50 +206,64 @@ local function applyBoostFps()
             settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
         end)
 
-        local smoothPlastic = Enum.Material.SmoothPlastic
-        local plastic = Enum.Material.Plastic
-        local count = 0
-
-        local function simplifyInstance(inst)
-            if inst:IsA("BasePart") and inst.Name == "HumanoidRootPart" and State.Hitbox then
-                return
-            end
-            if inst:IsA("MeshPart") then
-                inst.Material = plastic
-                inst.Reflectance = 0
-                pcall(function()
-                    inst.TextureID = ""
-                end)
-            elseif inst:IsA("BasePart") then
-                inst.Material = smoothPlastic
-                inst.Reflectance = 0
-            elseif inst:IsA("Decal") or inst:IsA("Texture") then
-                if inst:GetAttribute("Offset") then
+        -- Attach lightweight listener for newly spawned skill effects anywhere in workspace
+        disconnectBoostConn()
+        if not State.Destroyed and State.BoostRunId == runId then
+            local worldOrigin = workspace:FindFirstChild("_WorldOrigin")
+            State.WorkspaceBoostConn = addConn(workspace.DescendantAdded:Connect(function(desc)
+                if State.Destroyed or State.BoostMode == "OFF" then
                     return
                 end
-                inst.Transparency = 1
-            elseif inst:IsA("ParticleEmitter") or inst:IsA("Trail") then
-                if inst.Parent and inst.Parent.Name ~= "RelicFire" then
-                    inst.Lifetime = NumberRange.new(0)
-                    inst.Enabled = false
-                end
-            elseif inst:IsA("Explosion") then
-                inst.BlastPressure = 1
-                inst.BlastRadius = 1
-            elseif inst:IsA("Fire") or inst:IsA("SpotLight") or inst:IsA("Smoke") or inst:IsA("Sparkles") then
-                inst.Enabled = false
-            end
+                pcall(function()
+                    local ultraNow = (State.BoostMode == "Ultra")
+                    if desc:IsA("ParticleEmitter") then
+                        if desc.Parent and desc.Parent.Name ~= "RelicFire" then
+                            desc.Enabled = false
+                            desc.Rate = 0
+                        end
+                    elseif desc:IsA("Trail") then
+                        if desc.Parent and desc.Parent.Name ~= "RelicFire" then
+                            desc.Enabled = false
+                        end
+                    elseif desc:IsA("Beam") or desc:IsA("Fire") or desc:IsA("Smoke") or desc:IsA("Sparkles")
+                        or desc:IsA("PointLight") or desc:IsA("SpotLight") or desc:IsA("SurfaceLight")
+                    then
+                        desc.Enabled = false
+                    elseif desc:IsA("SurfaceAppearance") then
+                        desc:Destroy()
+                    elseif desc:IsA("Explosion") then
+                        desc.Visible = false
+                    elseif desc:IsA("Decal") or desc:IsA("Texture") then
+                        if not desc:GetAttribute("Offset") then
+                            desc.Transparency = 1
+                        end
+                    elseif worldOrigin and desc:IsDescendantOf(worldOrigin) and desc:IsA("BasePart") then
+                        desc.Transparency = 1
+                        desc.Material = plastic
+                        desc.Reflectance = 0
+                        desc.CastShadow = false
+                    elseif ultraNow and (desc:IsA("Shirt") or desc:IsA("Pants") or desc:IsA("ShirtGraphic") or desc:IsA("CharacterMesh")) then
+                        if isOtherPlayerCosmetic(desc) then
+                            desc:Destroy()
+                        end
+                    elseif ultraNow and desc:IsA("BasePart") and desc:FindFirstAncestorOfClass("Accessory") and isOtherPlayerCosmetic(desc) then
+                        desc.LocalTransparencyModifier = 1
+                    end
+                end)
+            end))
         end
 
-        for _, container in ipairs({ workspace:FindFirstChild("Map"), ReplicatedStorage:FindFirstChild("Unloaded"), workspace }) do
-            if container and not State.Destroyed and State.BoostFps then
+        -- Scan workspace and ReplicatedStorage.Unloaded ONCE (no duplicate Map pass)
+        local count = 0
+        for _, container in ipairs({ workspace, ReplicatedStorage:FindFirstChild("Unloaded") }) do
+            if container and not State.Destroyed and State.BoostRunId == runId then
                 for _, desc in ipairs(container:GetDescendants()) do
-                    if State.Destroyed or not State.BoostFps then
+                    if State.Destroyed or State.BoostRunId ~= runId then
                         return
                     end
                     pcall(simplifyInstance, desc)
                     count += 1
-                    if count % 400 == 0 then
+                    if count % 450 == 0 then
                         task.wait()
                     end
                 end
@@ -375,26 +277,6 @@ local function applyBoostFps()
                 actor:SendMessage("Optimize", true)
             end
         end)
-
-        local worldOrigin = workspace:FindFirstChild("_WorldOrigin")
-        if worldOrigin and not State.WorldOriginConn and State.BoostFps and not State.Destroyed then
-            State.WorldOriginConn = addConn(worldOrigin.DescendantAdded:Connect(function(desc)
-                if not State.BoostFps or State.Destroyed then
-                    return
-                end
-                pcall(function()
-                    if desc:IsA("BasePart") then
-                        desc.Transparency = 1
-                        desc.Material = plastic
-                        desc.Reflectance = 0
-                    elseif desc:IsA("Decal") or desc:IsA("Texture") then
-                        desc.Transparency = 1
-                    elseif (desc:IsA("ParticleEmitter") or desc:IsA("Trail")) and desc.Parent and desc.Parent.Name ~= "RelicFire" then
-                        desc.Enabled = false
-                    end
-                end)
-            end))
-        end
     end)
 end
 
@@ -518,12 +400,13 @@ local function applyHighlightEsp(player, character)
     if not hl then
         hl = Instance.new("Highlight")
         hl.Name = "MiniPlayerHighlight"
+        hl.FillColor = ESP_COLOR
         hl.OutlineColor = Color3.new(1, 1, 1)
         hl.FillTransparency = 0.5
         hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
         hl.Parent = character
     end
-    hl.FillColor = (State.SelectedPlayer == player.Name) and ESP_SELECTED_COLOR or ESP_COLOR
+    hl.FillColor = ESP_COLOR
     hl.Enabled = State.EspPlayer
     State.EspEntries[player] = hl
 end
@@ -622,25 +505,30 @@ for _, plr in ipairs(Players:GetPlayers()) do
     bindPlayerCharacter(plr)
 end
 
+addConn(Players.PlayerAdded:Connect(bindPlayerCharacter))
+addConn(Players.PlayerRemoving:Connect(function(plr)
+    if State.PlayerCharConns[plr] then
+        for _, c in ipairs(State.PlayerCharConns[plr]) do
+            pcall(function()
+                c:Disconnect()
+            end)
+        end
+        State.PlayerCharConns[plr] = nil
+    end
+    if State.EspEntries[plr] then
+        pcall(function()
+            State.EspEntries[plr]:Destroy()
+        end)
+        State.EspEntries[plr] = nil
+    end
+end))
+
 -- Build compact UI + circular draggable Logo toggle
 local gui = Instance.new("ScreenGui")
 gui.Name = "MiniPvpFpsGui"
 gui.ResetOnSpawn = false
 gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 gui.Parent = GuiRoot
-
--- Invisible click-outside catcher strictly behind main & logo (no InputBegan race with dropdown button)
-local backdrop = Instance.new("TextButton")
-backdrop.Name = "DropdownBackdrop"
-backdrop.Size = UDim2.new(1, 0, 1, 0)
-backdrop.Position = UDim2.new(0, 0, 0, 0)
-backdrop.BackgroundTransparency = 1
-backdrop.Text = ""
-backdrop.AutoButtonColor = false
-backdrop.BorderSizePixel = 0
-backdrop.ZIndex = 1
-backdrop.Visible = false
-backdrop.Parent = gui
 
 local logoBtn = Instance.new("ImageButton")
 logoBtn.Name = "LogoToggle"
@@ -655,8 +543,8 @@ logoBtn.Parent = gui
 Instance.new("UICorner", logoBtn).CornerRadius = UDim.new(1, 0)
 
 local main = Instance.new("Frame")
-main.Size = UDim2.new(0, 290, 0, 310)
-main.Position = UDim2.new(0, 120, 0.5, -155)
+main.Size = UDim2.new(0, 290, 0, 210)
+main.Position = UDim2.new(0, 120, 0.5, -105)
 main.BackgroundColor3 = Color3.fromRGB(20, 23, 30)
 main.BorderSizePixel = 0
 main.ZIndex = 2
@@ -679,7 +567,7 @@ local titleLbl = Instance.new("TextLabel")
 titleLbl.Size = UDim2.new(1, -110, 1, 0)
 titleLbl.Position = UDim2.new(0, 10, 0, 0)
 titleLbl.BackgroundTransparency = 1
-titleLbl.Text = "Mini PVP + FPS + ESP"
+titleLbl.Text = "Mini FPS + ESP + Hitbox"
 titleLbl.TextColor3 = Color3.fromRGB(235, 240, 250)
 titleLbl.Font = Enum.Font.GothamBold
 titleLbl.TextSize = 13
@@ -704,7 +592,7 @@ end
 local hideBtn = makeTopBtn("Hide", 44, -104, Color3.fromRGB(87, 96, 111))
 local destroyBtn = makeTopBtn("Destroy", 52, -56, Color3.fromRGB(192, 57, 43))
 
--- Dragging helper (supports mouse & touch; returns true if dragged past threshold)
+-- Dragging helper (supports mouse & touch; tap without dragging fires onClick)
 local function makeDraggable(handle, target, onClick)
     local dragging = false
     local moved = false
@@ -736,13 +624,9 @@ local function makeDraggable(handle, target, onClick)
     end))
 end
 
-local closeDropdownRef = nil
 makeDraggable(topBar, main)
 makeDraggable(logoBtn, logoBtn, function()
     main.Visible = not main.Visible
-    if not main.Visible and closeDropdownRef then
-        closeDropdownRef()
-    end
 end)
 
 local body = Instance.new("Frame")
@@ -782,17 +666,33 @@ local function makeToggle(labelText, order, onChanged)
     return btn, set
 end
 
--- 1. Boost Fps toggle
-makeToggle("Boost Fps", 1, function(v)
-    State.BoostFps = v
-    if v then
-        applyBoostFps()
-    elseif State.WorldOriginConn then
-        pcall(function()
-            State.WorldOriginConn:Disconnect()
-        end)
-        State.WorldOriginConn = nil
-    end
+-- 1. Boost Fps mode button (OFF -> Normal -> Ultra -> OFF)
+local boostModes = { "OFF", "Normal", "Ultra" }
+local boostColors = {
+    OFF = Color3.fromRGB(36, 41, 54),
+    Normal = Color3.fromRGB(39, 174, 96),
+    Ultra = Color3.fromRGB(230, 126, 34),
+}
+local boostIdx = 1
+local boostBtn = Instance.new("TextButton")
+boostBtn.LayoutOrder = 1
+boostBtn.Size = UDim2.new(1, 0, 0, 28)
+boostBtn.BackgroundColor3 = boostColors.OFF
+boostBtn.TextColor3 = Color3.fromRGB(235, 240, 250)
+boostBtn.Font = Enum.Font.GothamSemibold
+boostBtn.TextSize = 12
+boostBtn.BorderSizePixel = 0
+boostBtn.Text = "Boost Fps: OFF"
+boostBtn.Parent = body
+Instance.new("UICorner", boostBtn).CornerRadius = UDim.new(0, 6)
+
+boostBtn.MouseButton1Click:Connect(function()
+    boostIdx = boostIdx % #boostModes + 1
+    local mode = boostModes[boostIdx]
+    State.BoostMode = mode
+    boostBtn.BackgroundColor3 = boostColors[mode]
+    boostBtn.Text = "Boost Fps: " .. mode
+    applyBoostFps(mode)
 end)
 
 -- 2. ESP Highlight toggle
@@ -949,291 +849,23 @@ do
     end))
 end
 
--- 6. Auto Aimbot toggle
-makeToggle("Auto Aimbot", 6, function(v)
-    State.AutoAimbot = v
-    if not v then
-        genv.AimPos = nil
-    end
-end)
-
--- 7. Aimbot Method cycle button
-local methods = { "Select Player", "Target nearest Player", "Target lowest HP Player" }
-local methodIdx = 1
-local methodBtn = Instance.new("TextButton")
-methodBtn.LayoutOrder = 7
-methodBtn.Size = UDim2.new(1, 0, 0, 26)
-methodBtn.BackgroundColor3 = Color3.fromRGB(45, 52, 70)
-methodBtn.TextColor3 = Color3.fromRGB(220, 230, 250)
-methodBtn.Font = Enum.Font.GothamSemibold
-methodBtn.TextSize = 12
-methodBtn.BorderSizePixel = 0
-methodBtn.Text = "Method: " .. State.AimMethod
-methodBtn.Parent = body
-Instance.new("UICorner", methodBtn).CornerRadius = UDim.new(0, 6)
-
-local function getExpandedMainHeight()
-    return (State.AimMethod == "Select Player") and 310 or 276
-end
-
-local hidden = false
-
--- 8. Select Player Dropdown + Refresh
-local selRow = Instance.new("Frame")
-selRow.LayoutOrder = 8
-selRow.Size = UDim2.new(1, 0, 0, 28)
-selRow.BackgroundTransparency = 1
-selRow.Visible = (State.AimMethod == "Select Player")
-selRow.Parent = body
-
-local dropdownOpen = false
-
-local dropdownBtn = Instance.new("TextButton")
-dropdownBtn.Size = UDim2.new(1, -66, 1, 0)
-dropdownBtn.BackgroundColor3 = Color3.fromRGB(28, 32, 42)
-dropdownBtn.TextColor3 = Color3.fromRGB(255, 215, 64)
-dropdownBtn.Font = Enum.Font.GothamSemibold
-dropdownBtn.TextSize = 11
-dropdownBtn.TextXAlignment = Enum.TextXAlignment.Left
-dropdownBtn.TextTruncate = Enum.TextTruncate.AtEnd
-dropdownBtn.Text = "  Select Player: (None)   ▼"
-dropdownBtn.BorderSizePixel = 0
-dropdownBtn.Parent = selRow
-Instance.new("UICorner", dropdownBtn).CornerRadius = UDim.new(0, 5)
-local ddStroke = Instance.new("UIStroke")
-ddStroke.Color = Color3.fromRGB(58, 66, 86)
-ddStroke.Thickness = 1
-ddStroke.Parent = dropdownBtn
-
-local refreshBtn = Instance.new("TextButton")
-refreshBtn.Size = UDim2.new(0, 60, 1, 0)
-refreshBtn.Position = UDim2.new(1, -60, 0, 0)
-refreshBtn.BackgroundColor3 = Color3.fromRGB(41, 128, 185)
-refreshBtn.TextColor3 = Color3.new(1, 1, 1)
-refreshBtn.Font = Enum.Font.GothamBold
-refreshBtn.TextSize = 11
-refreshBtn.Text = "Refresh"
-refreshBtn.BorderSizePixel = 0
-refreshBtn.Parent = selRow
-Instance.new("UICorner", refreshBtn).CornerRadius = UDim.new(0, 5)
-
--- Floating Dropdown Panel (overlays cleanly below main)
-local dropdownPanel = Instance.new("Frame")
-dropdownPanel.Name = "PlayerDropdownPanel"
-dropdownPanel.Size = UDim2.new(1, -16, 0, 168)
-dropdownPanel.Position = UDim2.new(0, 8, 1, 4)
-dropdownPanel.BackgroundColor3 = Color3.fromRGB(24, 28, 37)
-dropdownPanel.BorderSizePixel = 0
-dropdownPanel.Visible = false
-dropdownPanel.ZIndex = 20
-dropdownPanel.Parent = main
-Instance.new("UICorner", dropdownPanel).CornerRadius = UDim.new(0, 6)
-local dpStroke = Instance.new("UIStroke")
-dpStroke.Color = Color3.fromRGB(70, 80, 104)
-dpStroke.Thickness = 1
-dpStroke.Parent = dropdownPanel
-
-local searchBox = Instance.new("TextBox")
-searchBox.Size = UDim2.new(1, -38, 0, 24)
-searchBox.Position = UDim2.new(0, 5, 0, 5)
-searchBox.BackgroundColor3 = Color3.fromRGB(34, 39, 51)
-searchBox.TextColor3 = Color3.new(1, 1, 1)
-searchBox.PlaceholderText = "Search player..."
-searchBox.PlaceholderColor3 = Color3.fromRGB(130, 140, 160)
-searchBox.ClearTextOnFocus = false
-searchBox.Font = Enum.Font.Gotham
-searchBox.TextSize = 11
-searchBox.BorderSizePixel = 0
-searchBox.ZIndex = 21
-searchBox.Text = ""
-searchBox.Parent = dropdownPanel
-Instance.new("UICorner", searchBox).CornerRadius = UDim.new(0, 4)
-
-local ddCloseBtn = Instance.new("TextButton")
-ddCloseBtn.Size = UDim2.new(0, 24, 0, 24)
-ddCloseBtn.Position = UDim2.new(1, -29, 0, 5)
-ddCloseBtn.BackgroundColor3 = Color3.fromRGB(192, 57, 43)
-ddCloseBtn.TextColor3 = Color3.new(1, 1, 1)
-ddCloseBtn.Text = "X"
-ddCloseBtn.Font = Enum.Font.GothamBold
-ddCloseBtn.TextSize = 11
-ddCloseBtn.BorderSizePixel = 0
-ddCloseBtn.ZIndex = 21
-ddCloseBtn.Parent = dropdownPanel
-Instance.new("UICorner", ddCloseBtn).CornerRadius = UDim.new(0, 4)
-
-local listFrame = Instance.new("ScrollingFrame")
-listFrame.Size = UDim2.new(1, -8, 1, -38)
-listFrame.Position = UDim2.new(0, 4, 0, 33)
-listFrame.BackgroundTransparency = 1
-listFrame.BorderSizePixel = 0
-listFrame.ScrollBarThickness = 4
-listFrame.CanvasSize = UDim2.new(0, 0, 0, 0)
-listFrame.AutomaticCanvasSize = Enum.AutomaticSize.Y
-listFrame.ZIndex = 21
-listFrame.Parent = dropdownPanel
-
-local listLayout = Instance.new("UIListLayout")
-listLayout.Padding = UDim.new(0, 3)
-listLayout.Parent = listFrame
-
-local listPad = Instance.new("UIPadding")
-listPad.PaddingTop = UDim.new(0, 2)
-listPad.PaddingBottom = UDim.new(0, 4)
-listPad.PaddingLeft = UDim.new(0, 2)
-listPad.PaddingRight = UDim.new(0, 2)
-listPad.Parent = listFrame
-
-local function updateDropdownLabel()
-    local arrow = dropdownOpen and "▲" or "▼"
-    if State.SelectedPlayer and State.SelectedPlayer ~= "" then
-        dropdownBtn.Text = "  Target: " .. State.SelectedPlayer .. "  " .. arrow
-    else
-        dropdownBtn.Text = "  Select Player: (None)  " .. arrow
-    end
-end
-
-local function setDropdownOpen(open)
-    dropdownOpen = open and true or false
-    dropdownPanel.Visible = dropdownOpen
-    backdrop.Visible = dropdownOpen
-    updateDropdownLabel()
-end
-
-closeDropdownRef = function()
-    setDropdownOpen(false)
-end
-
-local function syncSelectRowVisibility()
-    local show = (State.AimMethod == "Select Player")
-    selRow.Visible = show
-    if not show then
-        setDropdownOpen(false)
-    end
-    if not hidden then
-        main.Size = UDim2.new(0, 290, 0, getExpandedMainHeight())
-    end
-end
-
-ddCloseBtn.MouseButton1Click:Connect(function()
-    setDropdownOpen(false)
-end)
-
-backdrop.MouseButton1Click:Connect(function()
-    setDropdownOpen(false)
-end)
-
-methodBtn.MouseButton1Click:Connect(function()
-    methodIdx = methodIdx % #methods + 1
-    State.AimMethod = methods[methodIdx]
-    methodBtn.Text = "Method: " .. State.AimMethod
-    syncSelectRowVisibility()
-end)
-
-local function refreshPlayerList()
-    for _, child in ipairs(listFrame:GetChildren()) do
-        if child:IsA("TextButton") then
-            child:Destroy()
-        end
-    end
-
-    if State.SelectedPlayer and not Players:FindFirstChild(State.SelectedPlayer) then
-        State.SelectedPlayer = nil
-    end
-
-    local filter = string.lower(searchBox.Text or "")
-    for _, plr in ipairs(Players:GetPlayers()) do
-        if plr ~= LocalPlayer then
-            local disp = plr.DisplayName
-            local label = (disp and disp ~= "" and disp ~= plr.Name) and (disp .. " (@" .. plr.Name .. ")") or plr.Name
-            if filter == "" or string.find(string.lower(plr.Name), filter, 1, true) or string.find(string.lower(label), filter, 1, true) then
-                local b = Instance.new("TextButton")
-                b.Size = UDim2.new(1, -6, 0, 24)
-                b.BorderSizePixel = 0
-                b.Font = Enum.Font.Gotham
-                b.TextSize = 11
-                b.TextXAlignment = Enum.TextXAlignment.Left
-                b.TextTruncate = Enum.TextTruncate.AtEnd
-                b.Text = "  " .. label
-                b.ZIndex = 22
-                local isSel = (State.SelectedPlayer == plr.Name)
-                b.BackgroundColor3 = isSel and Color3.fromRGB(41, 128, 185) or Color3.fromRGB(35, 40, 52)
-                b.TextColor3 = isSel and Color3.new(1, 1, 1) or Color3.fromRGB(220, 226, 238)
-                b.Parent = listFrame
-                Instance.new("UICorner", b).CornerRadius = UDim.new(0, 4)
-                b.MouseButton1Click:Connect(function()
-                    State.SelectedPlayer = plr.Name
-                    setDropdownOpen(false)
-                    refreshPlayerList()
-                    if State.EspPlayer then
-                        updateEspPlayers()
-                    end
-                end)
-            end
-        end
-    end
-    updateDropdownLabel()
-end
-
-dropdownBtn.MouseButton1Click:Connect(function()
-    setDropdownOpen(not dropdownOpen)
-    if dropdownOpen then
-        refreshPlayerList()
-    end
-end)
-
-addConn(searchBox:GetPropertyChangedSignal("Text"):Connect(function()
-    if dropdownOpen then
-        refreshPlayerList()
-    end
-end))
-
-refreshBtn.MouseButton1Click:Connect(refreshPlayerList)
-addConn(Players.PlayerAdded:Connect(function(plr)
-    bindPlayerCharacter(plr)
-    refreshPlayerList()
-end))
-addConn(Players.PlayerRemoving:Connect(function(plr)
-    if State.PlayerCharConns[plr] then
-        for _, c in ipairs(State.PlayerCharConns[plr]) do
-            pcall(function()
-                c:Disconnect()
-            end)
-        end
-        State.PlayerCharConns[plr] = nil
-    end
-    if State.EspEntries[plr] then
-        pcall(function()
-            State.EspEntries[plr]:Destroy()
-        end)
-        State.EspEntries[plr] = nil
-    end
-    if State.SelectedPlayer == plr.Name then
-        State.SelectedPlayer = nil
-    end
-    task.defer(refreshPlayerList)
-end))
-refreshPlayerList()
-
 -- Hide / Show button
+local hidden = false
 hideBtn.MouseButton1Click:Connect(function()
     hidden = not hidden
     body.Visible = not hidden
-    if hidden then
-        setDropdownOpen(false)
-    end
-    main.Size = hidden and UDim2.new(0, 290, 0, 32) or UDim2.new(0, 290, 0, getExpandedMainHeight())
+    main.Size = hidden and UDim2.new(0, 290, 0, 32) or UDim2.new(0, 290, 0, 210)
     hideBtn.Text = hidden and "Show" or "Hide"
 end)
 
 -- Cleanup / Destroy UI
 local function cleanup()
     State.Destroyed = true
-    State.AutoAimbot = false
     State.EspPlayer = false
     State.Hitbox = false
-    State.BoostFps = false
-    genv.AimPos = nil
+    State.BoostMode = "OFF"
+    State.BoostRunId += 1
+    disconnectBoostConn()
     clearAllEsp()
     restoreAllHitboxes()
     for _, c in ipairs(State.Connections) do
@@ -1246,35 +878,12 @@ local function cleanup()
     if gui and gui.Parent then
         gui:Destroy()
     end
-    if genv.__MINI_AIMBOT_STATE == State then
-        genv.__MINI_AIMBOT_STATE = nil
-    end
 end
 
 genv.__MINI_PVP_FPS_CLEANUP = cleanup
 destroyBtn.MouseButton1Click:Connect(cleanup)
 
--- Main Aimbot + ESP loops
-addConn(RunService.Heartbeat:Connect(function()
-    if State.Destroyed or not State.AutoAimbot then
-        return
-    end
-    local char, root = getAimbotTarget()
-    if root then
-        local aimCF = buildAimCFrame(root)
-        local mMod = getMouseModule()
-        if mMod then
-            pcall(function()
-                mMod.Hit = aimCF
-                mMod.Target = char or root.Parent
-            end)
-        end
-        genv.AimPos = aimCF
-    else
-        genv.AimPos = nil
-    end
-end))
-
+-- Periodic ESP Highlight & Hitbox sync loop
 task.spawn(function()
     while not State.Destroyed do
         if State.EspPlayer then
@@ -1283,6 +892,6 @@ task.spawn(function()
         if State.Hitbox then
             pcall(refreshAllHitboxes)
         end
-        task.wait(0.25)
+        task.wait(0.35)
     end
 end)
