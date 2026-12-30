@@ -629,6 +629,19 @@ gui.ResetOnSpawn = false
 gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 gui.Parent = GuiRoot
 
+-- Invisible click-outside catcher strictly behind main & logo (no InputBegan race with dropdown button)
+local backdrop = Instance.new("TextButton")
+backdrop.Name = "DropdownBackdrop"
+backdrop.Size = UDim2.new(1, 0, 1, 0)
+backdrop.Position = UDim2.new(0, 0, 0, 0)
+backdrop.BackgroundTransparency = 1
+backdrop.Text = ""
+backdrop.AutoButtonColor = false
+backdrop.BorderSizePixel = 0
+backdrop.ZIndex = 1
+backdrop.Visible = false
+backdrop.Parent = gui
+
 local logoBtn = Instance.new("ImageButton")
 logoBtn.Name = "LogoToggle"
 logoBtn.Size = UDim2.new(0, 64, 0, 64)
@@ -637,6 +650,7 @@ logoBtn.BackgroundColor3 = Color3.fromRGB(20, 23, 30)
 logoBtn.BackgroundTransparency = 0.2
 logoBtn.Image = LOGO_IMAGE
 logoBtn.BorderSizePixel = 0
+logoBtn.ZIndex = 2
 logoBtn.Parent = gui
 Instance.new("UICorner", logoBtn).CornerRadius = UDim.new(1, 0)
 
@@ -645,6 +659,7 @@ main.Size = UDim2.new(0, 290, 0, 310)
 main.Position = UDim2.new(0, 120, 0.5, -155)
 main.BackgroundColor3 = Color3.fromRGB(20, 23, 30)
 main.BorderSizePixel = 0
+main.ZIndex = 2
 main.Parent = gui
 Instance.new("UICorner", main).CornerRadius = UDim.new(0, 8)
 
@@ -721,9 +736,13 @@ local function makeDraggable(handle, target, onClick)
     end))
 end
 
+local closeDropdownRef = nil
 makeDraggable(topBar, main)
 makeDraggable(logoBtn, logoBtn, function()
     main.Visible = not main.Visible
+    if not main.Visible and closeDropdownRef then
+        closeDropdownRef()
+    end
 end)
 
 local body = Instance.new("Frame")
@@ -953,17 +972,18 @@ methodBtn.Text = "Method: " .. State.AimMethod
 methodBtn.Parent = body
 Instance.new("UICorner", methodBtn).CornerRadius = UDim.new(0, 6)
 
-methodBtn.MouseButton1Click:Connect(function()
-    methodIdx = methodIdx % #methods + 1
-    State.AimMethod = methods[methodIdx]
-    methodBtn.Text = "Method: " .. State.AimMethod
-end)
+local function getExpandedMainHeight()
+    return (State.AimMethod == "Select Player") and 310 or 276
+end
+
+local hidden = false
 
 -- 8. Select Player Dropdown + Refresh
 local selRow = Instance.new("Frame")
 selRow.LayoutOrder = 8
 selRow.Size = UDim2.new(1, 0, 0, 28)
 selRow.BackgroundTransparency = 1
+selRow.Visible = (State.AimMethod == "Select Player")
 selRow.Parent = body
 
 local dropdownOpen = false
@@ -1014,7 +1034,7 @@ dpStroke.Thickness = 1
 dpStroke.Parent = dropdownPanel
 
 local searchBox = Instance.new("TextBox")
-searchBox.Size = UDim2.new(1, -10, 0, 24)
+searchBox.Size = UDim2.new(1, -38, 0, 24)
 searchBox.Position = UDim2.new(0, 5, 0, 5)
 searchBox.BackgroundColor3 = Color3.fromRGB(34, 39, 51)
 searchBox.TextColor3 = Color3.new(1, 1, 1)
@@ -1028,6 +1048,19 @@ searchBox.ZIndex = 21
 searchBox.Text = ""
 searchBox.Parent = dropdownPanel
 Instance.new("UICorner", searchBox).CornerRadius = UDim.new(0, 4)
+
+local ddCloseBtn = Instance.new("TextButton")
+ddCloseBtn.Size = UDim2.new(0, 24, 0, 24)
+ddCloseBtn.Position = UDim2.new(1, -29, 0, 5)
+ddCloseBtn.BackgroundColor3 = Color3.fromRGB(192, 57, 43)
+ddCloseBtn.TextColor3 = Color3.new(1, 1, 1)
+ddCloseBtn.Text = "X"
+ddCloseBtn.Font = Enum.Font.GothamBold
+ddCloseBtn.TextSize = 11
+ddCloseBtn.BorderSizePixel = 0
+ddCloseBtn.ZIndex = 21
+ddCloseBtn.Parent = dropdownPanel
+Instance.new("UICorner", ddCloseBtn).CornerRadius = UDim.new(0, 4)
 
 local listFrame = Instance.new("ScrollingFrame")
 listFrame.Size = UDim2.new(1, -8, 1, -38)
@@ -1063,8 +1096,39 @@ end
 local function setDropdownOpen(open)
     dropdownOpen = open and true or false
     dropdownPanel.Visible = dropdownOpen
+    backdrop.Visible = dropdownOpen
     updateDropdownLabel()
 end
+
+closeDropdownRef = function()
+    setDropdownOpen(false)
+end
+
+local function syncSelectRowVisibility()
+    local show = (State.AimMethod == "Select Player")
+    selRow.Visible = show
+    if not show then
+        setDropdownOpen(false)
+    end
+    if not hidden then
+        main.Size = UDim2.new(0, 290, 0, getExpandedMainHeight())
+    end
+end
+
+ddCloseBtn.MouseButton1Click:Connect(function()
+    setDropdownOpen(false)
+end)
+
+backdrop.MouseButton1Click:Connect(function()
+    setDropdownOpen(false)
+end)
+
+methodBtn.MouseButton1Click:Connect(function()
+    methodIdx = methodIdx % #methods + 1
+    State.AimMethod = methods[methodIdx]
+    methodBtn.Text = "Method: " .. State.AimMethod
+    syncSelectRowVisibility()
+end)
 
 local function refreshPlayerList()
     for _, child in ipairs(listFrame:GetChildren()) do
@@ -1152,14 +1216,13 @@ end))
 refreshPlayerList()
 
 -- Hide / Show button
-local hidden = false
 hideBtn.MouseButton1Click:Connect(function()
     hidden = not hidden
     body.Visible = not hidden
     if hidden then
         setDropdownOpen(false)
     end
-    main.Size = hidden and UDim2.new(0, 290, 0, 32) or UDim2.new(0, 290, 0, 310)
+    main.Size = hidden and UDim2.new(0, 290, 0, 32) or UDim2.new(0, 290, 0, getExpandedMainHeight())
     hideBtn.Text = hidden and "Show" or "Hide"
 end)
 
