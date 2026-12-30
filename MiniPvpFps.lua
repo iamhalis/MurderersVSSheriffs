@@ -89,6 +89,9 @@ local function getAimbotTarget()
             return nil
         end
         local plr = Players:FindFirstChild(State.SelectedPlayer)
+        if not plr or plr == LocalPlayer then
+            return nil
+        end
         local char = getPlayerCharacter(plr)
         if not char then
             return nil
@@ -137,14 +140,48 @@ local function getAimbotTarget()
     return nearestChar, nearestRoot, nearestHum
 end
 
--- Setup Blox Fruits Mouse & Remote/CombatUtil hooks once
+local function isValidCFrame(cf)
+    if typeof(cf) ~= "CFrame" then
+        return false
+    end
+    local p = cf.Position
+    return p.X == p.X and p.Y == p.Y and p.Z == p.Z
+end
+
+local function buildAimCFrame(root)
+    local pos = root.Position
+    local vel = root.AssemblyLinearVelocity or root.Velocity or Vector3.zero
+    if vel.Magnitude > 0.01 then
+        local look = pos + vel * 2
+        local cf = CFrame.new(pos, look)
+        if isValidCFrame(cf) then
+            return cf
+        end
+    end
+    return CFrame.new(pos)
+end
+
+-- Always point global hooks to the latest script run (prevents stale closures on re-execute)
+genv.__MINI_GET_AIMBOT_TARGET = getAimbotTarget
+genv.__MINI_BUILD_AIM_CF = buildAimCFrame
+genv.__MINI_IS_VALID_CF = isValidCFrame
+
+-- Setup Blox Fruits Mouse & Remote/CombatUtil/PlayerMouse hooks once
 local MouseModule
-pcall(function()
+local function getMouseModule()
+    if MouseModule then
+        return MouseModule
+    end
     local m = ReplicatedStorage:FindFirstChild("Mouse")
     if m then
-        MouseModule = require(m)
+        local ok, mod = pcall(require, m)
+        if ok and type(mod) == "table" then
+            MouseModule = mod
+        end
     end
-end)
+    return MouseModule
+end
+getMouseModule()
 
 if not genv.__MINI_AIMBOT_HOOKED then
     genv.__MINI_AIMBOT_HOOKED = true
@@ -161,22 +198,61 @@ if not genv.__MINI_AIMBOT_HOOKED then
                 local curState = genv.__MINI_AIMBOT_STATE
                 if method == "FireServer" and self and self.Name == "RemoteEvent"
                     and curState and not curState.Destroyed and curState.AutoAimbot
-                    and genv.AimPos and tostring(genv.AimPos.X) ~= "nan"
                 then
-                    local args = { ... }
-                    if #args == 1 then
-                        if typeof(args[1]) == "Vector3" then
-                            args[1] = genv.AimPos.Position
-                            return oldNamecall(self, unpack(args))
-                        elseif typeof(args[1]) == "CFrame" then
-                            args[1] = genv.AimPos
-                            return oldNamecall(self, unpack(args))
+                    local resolver = genv.__MINI_GET_AIMBOT_TARGET
+                    local aimCF = genv.AimPos
+                    if (not aimCF or not (genv.__MINI_IS_VALID_CF and genv.__MINI_IS_VALID_CF(aimCF))) and resolver then
+                        local _, root = resolver()
+                        if root and genv.__MINI_BUILD_AIM_CF then
+                            aimCF = genv.__MINI_BUILD_AIM_CF(root)
+                            genv.AimPos = aimCF
+                        end
+                    end
+                    if aimCF and genv.__MINI_IS_VALID_CF and genv.__MINI_IS_VALID_CF(aimCF) then
+                        local args = { ... }
+                        if #args == 1 then
+                            if typeof(args[1]) == "Vector3" then
+                                args[1] = aimCF.Position
+                                return oldNamecall(self, unpack(args))
+                            elseif typeof(args[1]) == "CFrame" then
+                                args[1] = aimCF
+                                return oldNamecall(self, unpack(args))
+                            end
                         end
                     end
                 end
                 return oldNamecall(self, ...)
             end)
             setreadonly(mt, true)
+        end)
+
+        -- Also hook LocalPlayer:GetMouse().Hit / Target for skills & weapons reading PlayerMouse directly
+        pcall(function()
+            local pMouse = LocalPlayer:GetMouse()
+            local mMeta = getrawmetatable(pMouse)
+            local oldIndex = mMeta and mMeta.__index
+            if type(oldIndex) == "function" then
+                setreadonly(mMeta, false)
+                mMeta.__index = newcclosure(function(self, key)
+                    local curState = genv.__MINI_AIMBOT_STATE
+                    if self == pMouse and curState and not curState.Destroyed and curState.AutoAimbot
+                        and (key == "Hit" or key == "Target")
+                    then
+                        local resolver = genv.__MINI_GET_AIMBOT_TARGET
+                        if resolver then
+                            local char, root = resolver()
+                            if root then
+                                if key == "Hit" then
+                                    return CFrame.new(root.Position)
+                                end
+                                return root or char
+                            end
+                        end
+                    end
+                    return oldIndex(self, key)
+                end)
+                setreadonly(mMeta, true)
+            end
         end)
     end
 
@@ -190,8 +266,9 @@ if not genv.__MINI_AIMBOT_HOOKED then
                     local oldGetTarget = CombatUtil.GetTargetPosition
                     CombatUtil.GetTargetPosition = function(...)
                         local curState = genv.__MINI_AIMBOT_STATE
-                        if curState and not curState.Destroyed and curState.AutoAimbot then
-                            local _, root = getAimbotTarget()
+                        local resolver = genv.__MINI_GET_AIMBOT_TARGET
+                        if curState and not curState.Destroyed and curState.AutoAimbot and resolver then
+                            local _, root = resolver()
                             if root then
                                 return root.Position
                             end
@@ -321,13 +398,42 @@ local function applyBoostFps()
     end)
 end
 
--- Hitbox implementation (from user script)
-local function applyHitbox(player, character)
-    if State.Destroyed or not State.Hitbox or not player or player == LocalPlayer then
+-- Hitbox implementation (auto-updates over time, clears on death, reapplies on respawn)
+local function restoreHitboxForRoot(root)
+    if not root then
         return
     end
-    local root = character and character:FindFirstChild("HumanoidRootPart")
+    local orig = State.OriginalRoots[root]
+    if orig then
+        if root.Parent then
+            pcall(function()
+                root.Size = orig.Size
+                root.Transparency = orig.Transparency
+                root.Color = orig.Color
+                root.Material = orig.Material
+                root.CanCollide = orig.CanCollide
+            end)
+        end
+        State.OriginalRoots[root] = nil
+    elseif root.Parent and root.Material == HITBOX_MATERIAL and root.Color == HITBOX_COLOR then
+        pcall(function()
+            root.Size = Vector3.new(2, 2, 1)
+            root.Transparency = 1
+        end)
+    end
+end
+
+local function applyHitbox(player, character)
+    if State.Destroyed or not State.Hitbox or not player or player == LocalPlayer or not character then
+        return
+    end
+    local root = character:FindFirstChild("HumanoidRootPart")
     if not root or not root:IsA("BasePart") then
+        return
+    end
+    local hum = character:FindFirstChildOfClass("Humanoid")
+    if not hum or hum.Health <= 0 then
+        restoreHitboxForRoot(root)
         return
     end
     if not State.OriginalRoots[root] then
@@ -339,32 +445,39 @@ local function applyHitbox(player, character)
             CanCollide = root.CanCollide,
         }
     end
-    root.Size = Vector3.new(State.HitboxSize, State.HitboxSize, State.HitboxSize)
-    root.Transparency = State.HitboxTransparency
-    root.Color = HITBOX_COLOR
-    root.Material = HITBOX_MATERIAL
-    root.CanCollide = false
+    local targetSize = Vector3.new(State.HitboxSize, State.HitboxSize, State.HitboxSize)
+    if root.Size ~= targetSize then
+        root.Size = targetSize
+    end
+    if root.Transparency ~= State.HitboxTransparency then
+        root.Transparency = State.HitboxTransparency
+    end
+    if root.Color ~= HITBOX_COLOR then
+        root.Color = HITBOX_COLOR
+    end
+    if root.Material ~= HITBOX_MATERIAL then
+        root.Material = HITBOX_MATERIAL
+    end
+    if root.CanCollide then
+        root.CanCollide = false
+    end
 end
 
 local function restoreAllHitboxes()
-    for root, orig in pairs(State.OriginalRoots) do
-        if root and root.Parent then
-            pcall(function()
-                root.Size = orig.Size
-                root.Transparency = orig.Transparency
-                root.Color = orig.Color
-                root.Material = orig.Material
-                root.CanCollide = orig.CanCollide
-            end)
-        end
-        State.OriginalRoots[root] = nil
+    for root in pairs(State.OriginalRoots) do
+        restoreHitboxForRoot(root)
     end
 end
 
 local function refreshAllHitboxes()
-    if not State.Hitbox then
+    if not State.Hitbox or State.Destroyed then
         restoreAllHitboxes()
         return
+    end
+    for root in pairs(State.OriginalRoots) do
+        if not root or not root.Parent then
+            State.OriginalRoots[root] = nil
+        end
     end
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= LocalPlayer then
@@ -454,29 +567,55 @@ local function bindPlayerCharacter(plr)
         return
     end
     if State.PlayerCharConns[plr] then
-        pcall(function()
-            State.PlayerCharConns[plr]:Disconnect()
-        end)
-        State.PlayerCharConns[plr] = nil
+        for _, c in ipairs(State.PlayerCharConns[plr]) do
+            pcall(function()
+                c:Disconnect()
+            end)
+        end
     end
+    local conns = {}
+    State.PlayerCharConns[plr] = conns
+    local diedConn = nil
+
     local function onChar(char)
-        task.defer(function()
-            if State.Destroyed then
+        if diedConn then
+            pcall(function()
+                diedConn:Disconnect()
+            end)
+            diedConn = nil
+        end
+        task.spawn(function()
+            if State.Destroyed or not char or not char.Parent then
                 return
             end
-            if State.Hitbox then
+            local root = char:FindFirstChild("HumanoidRootPart") or char:WaitForChild("HumanoidRootPart", 5)
+            local hum = char:FindFirstChildOfClass("Humanoid") or char:WaitForChild("Humanoid", 5)
+            if State.Destroyed or not char.Parent then
+                return
+            end
+            if hum then
+                diedConn = addConn(hum.Died:Connect(function()
+                    restoreHitboxForRoot(root)
+                end))
+                table.insert(conns, diedConn)
+            end
+            if State.Hitbox and hum and hum.Health > 0 then
                 applyHitbox(plr, char)
+            elseif root then
+                restoreHitboxForRoot(root)
             end
             if State.EspPlayer then
                 applyHighlightEsp(plr, char)
             end
         end)
     end
+
     local existing = getPlayerCharacter(plr)
     if existing then
         onChar(existing)
     end
-    State.PlayerCharConns[plr] = addConn(plr.CharacterAdded:Connect(onChar))
+    local addedConn = addConn(plr.CharacterAdded:Connect(onChar))
+    table.insert(conns, addedConn)
 end
 
 for _, plr in ipairs(Players:GetPlayers()) do
@@ -502,8 +641,8 @@ logoBtn.Parent = gui
 Instance.new("UICorner", logoBtn).CornerRadius = UDim.new(1, 0)
 
 local main = Instance.new("Frame")
-main.Size = UDim2.new(0, 290, 0, 404)
-main.Position = UDim2.new(0, 120, 0.5, -202)
+main.Size = UDim2.new(0, 290, 0, 310)
+main.Position = UDim2.new(0, 120, 0.5, -155)
 main.BackgroundColor3 = Color3.fromRGB(20, 23, 30)
 main.BorderSizePixel = 0
 main.Parent = gui
@@ -820,27 +959,35 @@ methodBtn.MouseButton1Click:Connect(function()
     methodBtn.Text = "Method: " .. State.AimMethod
 end)
 
--- 8. Selected player header + Refresh
+-- 8. Select Player Dropdown + Refresh
 local selRow = Instance.new("Frame")
 selRow.LayoutOrder = 8
-selRow.Size = UDim2.new(1, 0, 0, 24)
+selRow.Size = UDim2.new(1, 0, 0, 28)
 selRow.BackgroundTransparency = 1
 selRow.Parent = body
 
-local selLabel = Instance.new("TextLabel")
-selLabel.Size = UDim2.new(1, -68, 1, 0)
-selLabel.BackgroundColor3 = Color3.fromRGB(28, 32, 42)
-selLabel.TextColor3 = Color3.fromRGB(255, 215, 64)
-selLabel.Font = Enum.Font.GothamSemibold
-selLabel.TextSize = 11
-selLabel.Text = "Target: (None)"
-selLabel.BorderSizePixel = 0
-selLabel.Parent = selRow
-Instance.new("UICorner", selLabel).CornerRadius = UDim.new(0, 5)
+local dropdownOpen = false
+
+local dropdownBtn = Instance.new("TextButton")
+dropdownBtn.Size = UDim2.new(1, -66, 1, 0)
+dropdownBtn.BackgroundColor3 = Color3.fromRGB(28, 32, 42)
+dropdownBtn.TextColor3 = Color3.fromRGB(255, 215, 64)
+dropdownBtn.Font = Enum.Font.GothamSemibold
+dropdownBtn.TextSize = 11
+dropdownBtn.TextXAlignment = Enum.TextXAlignment.Left
+dropdownBtn.TextTruncate = Enum.TextTruncate.AtEnd
+dropdownBtn.Text = "  Select Player: (None)   ▼"
+dropdownBtn.BorderSizePixel = 0
+dropdownBtn.Parent = selRow
+Instance.new("UICorner", dropdownBtn).CornerRadius = UDim.new(0, 5)
+local ddStroke = Instance.new("UIStroke")
+ddStroke.Color = Color3.fromRGB(58, 66, 86)
+ddStroke.Thickness = 1
+ddStroke.Parent = dropdownBtn
 
 local refreshBtn = Instance.new("TextButton")
-refreshBtn.Size = UDim2.new(0, 62, 1, 0)
-refreshBtn.Position = UDim2.new(1, -62, 0, 0)
+refreshBtn.Size = UDim2.new(0, 60, 1, 0)
+refreshBtn.Position = UDim2.new(1, -60, 0, 0)
 refreshBtn.BackgroundColor3 = Color3.fromRGB(41, 128, 185)
 refreshBtn.TextColor3 = Color3.new(1, 1, 1)
 refreshBtn.Font = Enum.Font.GothamBold
@@ -850,28 +997,74 @@ refreshBtn.BorderSizePixel = 0
 refreshBtn.Parent = selRow
 Instance.new("UICorner", refreshBtn).CornerRadius = UDim.new(0, 5)
 
--- 9. Player list ScrollingFrame
+-- Floating Dropdown Panel (overlays cleanly below main)
+local dropdownPanel = Instance.new("Frame")
+dropdownPanel.Name = "PlayerDropdownPanel"
+dropdownPanel.Size = UDim2.new(1, -16, 0, 168)
+dropdownPanel.Position = UDim2.new(0, 8, 1, 4)
+dropdownPanel.BackgroundColor3 = Color3.fromRGB(24, 28, 37)
+dropdownPanel.BorderSizePixel = 0
+dropdownPanel.Visible = false
+dropdownPanel.ZIndex = 20
+dropdownPanel.Parent = main
+Instance.new("UICorner", dropdownPanel).CornerRadius = UDim.new(0, 6)
+local dpStroke = Instance.new("UIStroke")
+dpStroke.Color = Color3.fromRGB(70, 80, 104)
+dpStroke.Thickness = 1
+dpStroke.Parent = dropdownPanel
+
+local searchBox = Instance.new("TextBox")
+searchBox.Size = UDim2.new(1, -10, 0, 24)
+searchBox.Position = UDim2.new(0, 5, 0, 5)
+searchBox.BackgroundColor3 = Color3.fromRGB(34, 39, 51)
+searchBox.TextColor3 = Color3.new(1, 1, 1)
+searchBox.PlaceholderText = "Search player..."
+searchBox.PlaceholderColor3 = Color3.fromRGB(130, 140, 160)
+searchBox.ClearTextOnFocus = false
+searchBox.Font = Enum.Font.Gotham
+searchBox.TextSize = 11
+searchBox.BorderSizePixel = 0
+searchBox.ZIndex = 21
+searchBox.Text = ""
+searchBox.Parent = dropdownPanel
+Instance.new("UICorner", searchBox).CornerRadius = UDim.new(0, 4)
+
 local listFrame = Instance.new("ScrollingFrame")
-listFrame.LayoutOrder = 9
-listFrame.Size = UDim2.new(1, 0, 0, 120)
-listFrame.BackgroundColor3 = Color3.fromRGB(26, 30, 39)
+listFrame.Size = UDim2.new(1, -8, 1, -38)
+listFrame.Position = UDim2.new(0, 4, 0, 33)
+listFrame.BackgroundTransparency = 1
 listFrame.BorderSizePixel = 0
 listFrame.ScrollBarThickness = 4
 listFrame.CanvasSize = UDim2.new(0, 0, 0, 0)
 listFrame.AutomaticCanvasSize = Enum.AutomaticSize.Y
-listFrame.Parent = body
-Instance.new("UICorner", listFrame).CornerRadius = UDim.new(0, 6)
+listFrame.ZIndex = 21
+listFrame.Parent = dropdownPanel
 
 local listLayout = Instance.new("UIListLayout")
 listLayout.Padding = UDim.new(0, 3)
 listLayout.Parent = listFrame
 
 local listPad = Instance.new("UIPadding")
-listPad.PaddingTop = UDim.new(0, 4)
+listPad.PaddingTop = UDim.new(0, 2)
 listPad.PaddingBottom = UDim.new(0, 4)
-listPad.PaddingLeft = UDim.new(0, 4)
-listPad.PaddingRight = UDim.new(0, 4)
+listPad.PaddingLeft = UDim.new(0, 2)
+listPad.PaddingRight = UDim.new(0, 2)
 listPad.Parent = listFrame
+
+local function updateDropdownLabel()
+    local arrow = dropdownOpen and "▲" or "▼"
+    if State.SelectedPlayer and State.SelectedPlayer ~= "" then
+        dropdownBtn.Text = "  Target: " .. State.SelectedPlayer .. "  " .. arrow
+    else
+        dropdownBtn.Text = "  Select Player: (None)  " .. arrow
+    end
+end
+
+local function setDropdownOpen(open)
+    dropdownOpen = open and true or false
+    dropdownPanel.Visible = dropdownOpen
+    updateDropdownLabel()
+end
 
 local function refreshPlayerList()
     for _, child in ipairs(listFrame:GetChildren()) do
@@ -879,32 +1072,57 @@ local function refreshPlayerList()
             child:Destroy()
         end
     end
-    for _, plr in ipairs(Players:GetPlayers()) do
-        if plr ~= LocalPlayer then
-            local b = Instance.new("TextButton")
-            b.Size = UDim2.new(1, -6, 0, 24)
-            b.BorderSizePixel = 0
-            b.Font = Enum.Font.Gotham
-            b.TextSize = 12
-            b.TextXAlignment = Enum.TextXAlignment.Left
-            b.Text = "  " .. plr.Name
-            local isSel = (State.SelectedPlayer == plr.Name)
-            b.BackgroundColor3 = isSel and Color3.fromRGB(41, 128, 185) or Color3.fromRGB(35, 40, 52)
-            b.TextColor3 = isSel and Color3.new(1, 1, 1) or Color3.fromRGB(220, 226, 238)
-            b.Parent = listFrame
-            Instance.new("UICorner", b).CornerRadius = UDim.new(0, 4)
-            b.MouseButton1Click:Connect(function()
-                State.SelectedPlayer = plr.Name
-                selLabel.Text = "Target: " .. plr.Name
-                refreshPlayerList()
-            end)
-        end
-    end
+
     if State.SelectedPlayer and not Players:FindFirstChild(State.SelectedPlayer) then
         State.SelectedPlayer = nil
-        selLabel.Text = "Target: (None)"
     end
+
+    local filter = string.lower(searchBox.Text or "")
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer then
+            local disp = plr.DisplayName
+            local label = (disp and disp ~= "" and disp ~= plr.Name) and (disp .. " (@" .. plr.Name .. ")") or plr.Name
+            if filter == "" or string.find(string.lower(plr.Name), filter, 1, true) or string.find(string.lower(label), filter, 1, true) then
+                local b = Instance.new("TextButton")
+                b.Size = UDim2.new(1, -6, 0, 24)
+                b.BorderSizePixel = 0
+                b.Font = Enum.Font.Gotham
+                b.TextSize = 11
+                b.TextXAlignment = Enum.TextXAlignment.Left
+                b.TextTruncate = Enum.TextTruncate.AtEnd
+                b.Text = "  " .. label
+                b.ZIndex = 22
+                local isSel = (State.SelectedPlayer == plr.Name)
+                b.BackgroundColor3 = isSel and Color3.fromRGB(41, 128, 185) or Color3.fromRGB(35, 40, 52)
+                b.TextColor3 = isSel and Color3.new(1, 1, 1) or Color3.fromRGB(220, 226, 238)
+                b.Parent = listFrame
+                Instance.new("UICorner", b).CornerRadius = UDim.new(0, 4)
+                b.MouseButton1Click:Connect(function()
+                    State.SelectedPlayer = plr.Name
+                    setDropdownOpen(false)
+                    refreshPlayerList()
+                    if State.EspPlayer then
+                        updateEspPlayers()
+                    end
+                end)
+            end
+        end
+    end
+    updateDropdownLabel()
 end
+
+dropdownBtn.MouseButton1Click:Connect(function()
+    setDropdownOpen(not dropdownOpen)
+    if dropdownOpen then
+        refreshPlayerList()
+    end
+end)
+
+addConn(searchBox:GetPropertyChangedSignal("Text"):Connect(function()
+    if dropdownOpen then
+        refreshPlayerList()
+    end
+end))
 
 refreshBtn.MouseButton1Click:Connect(refreshPlayerList)
 addConn(Players.PlayerAdded:Connect(function(plr)
@@ -913,9 +1131,11 @@ addConn(Players.PlayerAdded:Connect(function(plr)
 end))
 addConn(Players.PlayerRemoving:Connect(function(plr)
     if State.PlayerCharConns[plr] then
-        pcall(function()
-            State.PlayerCharConns[plr]:Disconnect()
-        end)
+        for _, c in ipairs(State.PlayerCharConns[plr]) do
+            pcall(function()
+                c:Disconnect()
+            end)
+        end
         State.PlayerCharConns[plr] = nil
     end
     if State.EspEntries[plr] then
@@ -926,7 +1146,6 @@ addConn(Players.PlayerRemoving:Connect(function(plr)
     end
     if State.SelectedPlayer == plr.Name then
         State.SelectedPlayer = nil
-        selLabel.Text = "Target: (None)"
     end
     task.defer(refreshPlayerList)
 end))
@@ -937,7 +1156,10 @@ local hidden = false
 hideBtn.MouseButton1Click:Connect(function()
     hidden = not hidden
     body.Visible = not hidden
-    main.Size = hidden and UDim2.new(0, 290, 0, 32) or UDim2.new(0, 290, 0, 404)
+    if hidden then
+        setDropdownOpen(false)
+    end
+    main.Size = hidden and UDim2.new(0, 290, 0, 32) or UDim2.new(0, 290, 0, 310)
     hideBtn.Text = hidden and "Show" or "Hide"
 end)
 
@@ -974,17 +1196,17 @@ addConn(RunService.Heartbeat:Connect(function()
     if State.Destroyed or not State.AutoAimbot then
         return
     end
-    local _, root = getAimbotTarget()
+    local char, root = getAimbotTarget()
     if root then
-        local cf = root.CFrame
-        local vel = root.AssemblyLinearVelocity or root.Velocity or Vector3.zero
-        if MouseModule then
+        local aimCF = buildAimCFrame(root)
+        local mMod = getMouseModule()
+        if mMod then
             pcall(function()
-                MouseModule.Hit = cf
-                MouseModule.Target = root.Parent
+                mMod.Hit = aimCF
+                mMod.Target = char or root.Parent
             end)
         end
-        genv.AimPos = CFrame.new(cf.Position, cf.Position + vel / 0.5)
+        genv.AimPos = aimCF
     else
         genv.AimPos = nil
     end
@@ -994,6 +1216,9 @@ task.spawn(function()
     while not State.Destroyed do
         if State.EspPlayer then
             pcall(updateEspPlayers)
+        end
+        if State.Hitbox then
+            pcall(refreshAllHitboxes)
         end
         task.wait(0.25)
     end
