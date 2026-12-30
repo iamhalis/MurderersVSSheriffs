@@ -1,4 +1,4 @@
--- MiniPvpFps.lua — Standalone: Boost FPS + Auto Aimbot (Select Player) + ESP Player
+-- MiniPvpFps.lua — Standalone: Boost FPS + Auto Aimbot (Select Player) + Hitbox + Highlight ESP + Logo Toggle
 -- Clean, lightweight, zero external UI/key dependencies.
 
 local genv = typeof(getgenv) == "function" and getgenv() or _G
@@ -20,6 +20,12 @@ end
 
 local GuiRoot = (typeof(gethui) == "function" and pcall(gethui) and gethui()) or game:GetService("CoreGui")
 
+local LOGO_IMAGE = "rbxassetid://93595762651250"
+local HITBOX_COLOR = Color3.fromRGB(0, 170, 255)
+local HITBOX_MATERIAL = Enum.Material.Neon
+local ESP_COLOR = Color3.fromRGB(255, 80, 80)
+local ESP_SELECTED_COLOR = Color3.fromRGB(255, 215, 64)
+
 local State = {
     BoostFps = false,
     AutoAimbot = false,
@@ -27,9 +33,14 @@ local State = {
     LowHpRange = 350,
     SelectedPlayer = nil,
     EspPlayer = false,
+    Hitbox = false,
+    HitboxSize = 6,
+    HitboxTransparency = 0.5,
     Destroyed = false,
     Connections = {},
+    PlayerCharConns = {},
     EspEntries = {},
+    OriginalRoots = {},
     WorldOriginConn = nil,
 }
 
@@ -206,14 +217,24 @@ local function applyBoostFps()
             end
             Lighting.GlobalShadows = false
             Lighting.FogEnd = 9000000000
-            Lighting.Brightness = 0
+            Lighting.Brightness = 1
+            Lighting.ClockTime = 14
+            Lighting.OutdoorAmbient = Color3.fromRGB(128, 128, 128)
             for _, child in ipairs(Lighting:GetChildren()) do
-                if child:IsA("BlurEffect") or child:IsA("SunRaysEffect") or child:IsA("ColorCorrectionEffect")
+                if child:IsA("Sky") then
+                    child:Destroy()
+                elseif child:IsA("BlurEffect") or child:IsA("SunRaysEffect") or child:IsA("ColorCorrectionEffect")
                     or child:IsA("BloomEffect") or child:IsA("DepthOfFieldEffect")
                 then
                     child.Enabled = false
                 end
             end
+            Lighting.SkyboxBk = ""
+            Lighting.SkyboxDn = ""
+            Lighting.SkyboxFt = ""
+            Lighting.SkyboxLf = ""
+            Lighting.SkyboxRt = ""
+            Lighting.SkyboxUp = ""
         end)
 
         pcall(function()
@@ -225,6 +246,9 @@ local function applyBoostFps()
         local count = 0
 
         local function simplifyInstance(inst)
+            if inst:IsA("BasePart") and inst.Name == "HumanoidRootPart" and State.Hitbox then
+                return
+            end
             if inst:IsA("MeshPart") then
                 inst.Material = plastic
                 inst.Reflectance = 0
@@ -297,16 +321,98 @@ local function applyBoostFps()
     end)
 end
 
--- ESP Player implementation
-local function clearAllEsp()
-    for plr, entry in pairs(State.EspEntries) do
-        if entry.Gui then
+-- Hitbox implementation (from user script)
+local function applyHitbox(player, character)
+    if State.Destroyed or not State.Hitbox or not player or player == LocalPlayer then
+        return
+    end
+    local root = character and character:FindFirstChild("HumanoidRootPart")
+    if not root or not root:IsA("BasePart") then
+        return
+    end
+    if not State.OriginalRoots[root] then
+        State.OriginalRoots[root] = {
+            Size = root.Size,
+            Transparency = root.Transparency,
+            Color = root.Color,
+            Material = root.Material,
+            CanCollide = root.CanCollide,
+        }
+    end
+    root.Size = Vector3.new(State.HitboxSize, State.HitboxSize, State.HitboxSize)
+    root.Transparency = State.HitboxTransparency
+    root.Color = HITBOX_COLOR
+    root.Material = HITBOX_MATERIAL
+    root.CanCollide = false
+end
+
+local function restoreAllHitboxes()
+    for root, orig in pairs(State.OriginalRoots) do
+        if root and root.Parent then
             pcall(function()
-                entry.Gui:Destroy()
+                root.Size = orig.Size
+                root.Transparency = orig.Transparency
+                root.Color = orig.Color
+                root.Material = orig.Material
+                root.CanCollide = orig.CanCollide
+            end)
+        end
+        State.OriginalRoots[root] = nil
+    end
+end
+
+local function refreshAllHitboxes()
+    if not State.Hitbox then
+        restoreAllHitboxes()
+        return
+    end
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer then
+            local char = getPlayerCharacter(plr)
+            if char then
+                applyHitbox(plr, char)
+            end
+        end
+    end
+end
+
+-- ESP Player implementation (Highlight style)
+local function clearAllEsp()
+    for plr, hl in pairs(State.EspEntries) do
+        if hl then
+            pcall(function()
+                hl:Destroy()
             end)
         end
         State.EspEntries[plr] = nil
     end
+end
+
+local function applyHighlightEsp(player, character)
+    if State.Destroyed or not player or player == LocalPlayer or not character then
+        return
+    end
+    local hl = State.EspEntries[player]
+    if hl and (not hl.Parent or hl.Parent ~= character) then
+        pcall(function()
+            hl:Destroy()
+        end)
+        hl = nil
+    end
+    if not hl then
+        hl = character:FindFirstChild("MiniPlayerHighlight")
+    end
+    if not hl then
+        hl = Instance.new("Highlight")
+        hl.Name = "MiniPlayerHighlight"
+        hl.OutlineColor = Color3.new(1, 1, 1)
+        hl.FillTransparency = 0.5
+        hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+        hl.Parent = character
+    end
+    hl.FillColor = (State.SelectedPlayer == player.Name) and ESP_SELECTED_COLOR or ESP_COLOR
+    hl.Enabled = State.EspPlayer
+    State.EspEntries[player] = hl
 end
 
 local function updateEspPlayers()
@@ -320,64 +426,22 @@ local function updateEspPlayers()
         if plr ~= LocalPlayer then
             activePlayers[plr] = true
             local char = getPlayerCharacter(plr)
-            local root = char and char:FindFirstChild("HumanoidRootPart")
-            local hum = char and char:FindFirstChildOfClass("Humanoid")
-            local entry = State.EspEntries[plr]
-
-            if root and hum and hum.Health > 0 then
-                if not entry or not entry.Gui or not entry.Gui.Parent or entry.Adornee ~= root then
-                    if entry and entry.Gui then
-                        pcall(function()
-                            entry.Gui:Destroy()
-                        end)
-                    end
-                    local bb = Instance.new("BillboardGui")
-                    bb.Name = "MiniPlayerEsp"
-                    bb.AlwaysOnTop = true
-                    bb.Size = UDim2.new(0, 220, 0, 44)
-                    bb.StudsOffset = Vector3.new(0, 2.5, 0)
-                    bb.Adornee = root
-
-                    local lbl = Instance.new("TextLabel")
-                    lbl.BackgroundTransparency = 1
-                    lbl.Size = UDim2.new(1, 0, 1, 0)
-                    lbl.TextStrokeTransparency = 0
-                    lbl.Font = Enum.Font.GothamBold
-                    lbl.TextSize = 14
-                    lbl.TextColor3 = Color3.fromRGB(255, 255, 255)
-                    lbl.Parent = bb
-
-                    bb.Parent = GuiRoot
-                    entry = { Gui = bb, Label = lbl, Adornee = root }
-                    State.EspEntries[plr] = entry
-                end
-
-                local dist = math.round(LocalPlayer:DistanceFromCharacter(root.Position))
-                local isSelected = (State.SelectedPlayer == plr.Name)
-                entry.Label.TextColor3 = isSelected and Color3.fromRGB(255, 215, 64) or Color3.fromRGB(255, 255, 255)
-                entry.Label.Text = string.format(
-                    "%s (%dm)\n%d / %d",
-                    plr.Name,
-                    dist,
-                    math.round(hum.Health),
-                    math.round(hum.MaxHealth)
-                )
-            elseif entry then
-                if entry.Gui then
-                    pcall(function()
-                        entry.Gui:Destroy()
-                    end)
-                end
+            if char then
+                applyHighlightEsp(plr, char)
+            elseif State.EspEntries[plr] then
+                pcall(function()
+                    State.EspEntries[plr]:Destroy()
+                end)
                 State.EspEntries[plr] = nil
             end
         end
     end
 
-    for plr, entry in pairs(State.EspEntries) do
+    for plr, hl in pairs(State.EspEntries) do
         if not activePlayers[plr] then
-            if entry.Gui then
+            if hl then
                 pcall(function()
-                    entry.Gui:Destroy()
+                    hl:Destroy()
                 end)
             end
             State.EspEntries[plr] = nil
@@ -385,16 +449,61 @@ local function updateEspPlayers()
     end
 end
 
--- Build compact UI
+local function bindPlayerCharacter(plr)
+    if plr == LocalPlayer then
+        return
+    end
+    if State.PlayerCharConns[plr] then
+        pcall(function()
+            State.PlayerCharConns[plr]:Disconnect()
+        end)
+        State.PlayerCharConns[plr] = nil
+    end
+    local function onChar(char)
+        task.defer(function()
+            if State.Destroyed then
+                return
+            end
+            if State.Hitbox then
+                applyHitbox(plr, char)
+            end
+            if State.EspPlayer then
+                applyHighlightEsp(plr, char)
+            end
+        end)
+    end
+    local existing = getPlayerCharacter(plr)
+    if existing then
+        onChar(existing)
+    end
+    State.PlayerCharConns[plr] = addConn(plr.CharacterAdded:Connect(onChar))
+end
+
+for _, plr in ipairs(Players:GetPlayers()) do
+    bindPlayerCharacter(plr)
+end
+
+-- Build compact UI + circular draggable Logo toggle
 local gui = Instance.new("ScreenGui")
 gui.Name = "MiniPvpFpsGui"
 gui.ResetOnSpawn = false
 gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 gui.Parent = GuiRoot
 
+local logoBtn = Instance.new("ImageButton")
+logoBtn.Name = "LogoToggle"
+logoBtn.Size = UDim2.new(0, 64, 0, 64)
+logoBtn.Position = UDim2.new(0, 40, 0, 40)
+logoBtn.BackgroundColor3 = Color3.fromRGB(20, 23, 30)
+logoBtn.BackgroundTransparency = 0.2
+logoBtn.Image = LOGO_IMAGE
+logoBtn.BorderSizePixel = 0
+logoBtn.Parent = gui
+Instance.new("UICorner", logoBtn).CornerRadius = UDim.new(1, 0)
+
 local main = Instance.new("Frame")
-main.Size = UDim2.new(0, 290, 0, 360)
-main.Position = UDim2.new(0, 20, 0.5, -180)
+main.Size = UDim2.new(0, 290, 0, 404)
+main.Position = UDim2.new(0, 120, 0.5, -202)
 main.BackgroundColor3 = Color3.fromRGB(20, 23, 30)
 main.BorderSizePixel = 0
 main.Parent = gui
@@ -441,28 +550,42 @@ end
 local hideBtn = makeTopBtn("Hide", 44, -104, Color3.fromRGB(87, 96, 111))
 local destroyBtn = makeTopBtn("Destroy", 52, -56, Color3.fromRGB(192, 57, 43))
 
--- Dragging
-do
-    local dragging, dragStart, startPos
-    addConn(topBar.InputBegan:Connect(function(input)
+-- Dragging helper (supports mouse & touch; returns true if dragged past threshold)
+local function makeDraggable(handle, target, onClick)
+    local dragging = false
+    local moved = false
+    local dragStart, startPos
+    addConn(handle.InputBegan:Connect(function(input)
         if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
             dragging = true
+            moved = false
             dragStart = input.Position
-            startPos = main.Position
+            startPos = target.Position
         end
     end))
     addConn(UserInputService.InputChanged:Connect(function(input)
         if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
             local delta = input.Position - dragStart
-            main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+            if math.abs(delta.X) > 5 or math.abs(delta.Y) > 5 then
+                moved = true
+            end
+            target.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
         end
     end))
     addConn(UserInputService.InputEnded:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
             dragging = false
+            if not moved and onClick then
+                onClick()
+            end
         end
     end))
 end
+
+makeDraggable(topBar, main)
+makeDraggable(logoBtn, logoBtn, function()
+    main.Visible = not main.Visible
+end)
 
 local body = Instance.new("Frame")
 body.Size = UDim2.new(1, -16, 1, -40)
@@ -478,7 +601,7 @@ bodyLayout.Parent = body
 local function makeToggle(labelText, order, onChanged)
     local btn = Instance.new("TextButton")
     btn.LayoutOrder = order
-    btn.Size = UDim2.new(1, 0, 0, 30)
+    btn.Size = UDim2.new(1, 0, 0, 28)
     btn.BackgroundColor3 = Color3.fromRGB(36, 41, 54)
     btn.TextColor3 = Color3.fromRGB(235, 240, 250)
     btn.Font = Enum.Font.GothamSemibold
@@ -514,28 +637,174 @@ makeToggle("Boost Fps", 1, function(v)
     end
 end)
 
--- 2. ESP Player toggle
-makeToggle("ESP Player", 2, function(v)
+-- 2. ESP Highlight toggle
+makeToggle("ESP Highlight", 2, function(v)
     State.EspPlayer = v
-    if not v then
+    if v then
+        updateEspPlayers()
+    else
         clearAllEsp()
     end
 end)
 
--- 3. Auto Aimbot toggle
-makeToggle("Auto Aimbot", 3, function(v)
+-- 3. Hitbox toggle
+makeToggle("Hitbox", 3, function(v)
+    State.Hitbox = v
+    refreshAllHitboxes()
+end)
+
+-- 4. Hitbox Size row (- / TextBox / +)
+local sizeRow = Instance.new("Frame")
+sizeRow.LayoutOrder = 4
+sizeRow.Size = UDim2.new(1, 0, 0, 28)
+sizeRow.BackgroundTransparency = 1
+sizeRow.Parent = body
+
+local minusBtn = Instance.new("TextButton")
+minusBtn.Size = UDim2.new(0, 48, 1, 0)
+minusBtn.Position = UDim2.new(0, 0, 0, 0)
+minusBtn.BackgroundColor3 = Color3.fromRGB(45, 52, 70)
+minusBtn.Text = "-"
+minusBtn.TextColor3 = Color3.new(1, 1, 1)
+minusBtn.Font = Enum.Font.GothamBold
+minusBtn.TextSize = 15
+minusBtn.BorderSizePixel = 0
+minusBtn.Parent = sizeRow
+Instance.new("UICorner", minusBtn).CornerRadius = UDim.new(0, 6)
+
+local sizeBox = Instance.new("TextBox")
+sizeBox.Size = UDim2.new(1, -108, 1, 0)
+sizeBox.Position = UDim2.new(0, 54, 0, 0)
+sizeBox.BackgroundColor3 = Color3.fromRGB(26, 30, 39)
+sizeBox.Text = tostring(State.HitboxSize)
+sizeBox.ClearTextOnFocus = false
+sizeBox.PlaceholderText = "Hitbox Size (1-50)"
+sizeBox.TextColor3 = Color3.new(1, 1, 1)
+sizeBox.Font = Enum.Font.GothamBold
+sizeBox.TextSize = 12
+sizeBox.BorderSizePixel = 0
+sizeBox.Parent = sizeRow
+Instance.new("UICorner", sizeBox).CornerRadius = UDim.new(0, 6)
+
+local plusBtn = Instance.new("TextButton")
+plusBtn.Size = UDim2.new(0, 48, 1, 0)
+plusBtn.Position = UDim2.new(1, -48, 0, 0)
+plusBtn.BackgroundColor3 = Color3.fromRGB(45, 52, 70)
+plusBtn.Text = "+"
+plusBtn.TextColor3 = Color3.new(1, 1, 1)
+plusBtn.Font = Enum.Font.GothamBold
+plusBtn.TextSize = 15
+plusBtn.BorderSizePixel = 0
+plusBtn.Parent = sizeRow
+Instance.new("UICorner", plusBtn).CornerRadius = UDim.new(0, 6)
+
+minusBtn.MouseButton1Click:Connect(function()
+    State.HitboxSize = math.max(1, State.HitboxSize - 1)
+    sizeBox.Text = tostring(State.HitboxSize)
+    refreshAllHitboxes()
+end)
+
+plusBtn.MouseButton1Click:Connect(function()
+    State.HitboxSize = math.min(50, State.HitboxSize + 1)
+    sizeBox.Text = tostring(State.HitboxSize)
+    refreshAllHitboxes()
+end)
+
+sizeBox.FocusLost:Connect(function()
+    local val = tonumber(sizeBox.Text)
+    if val then
+        State.HitboxSize = math.clamp(math.floor(val), 1, 50)
+        sizeBox.Text = tostring(State.HitboxSize)
+        refreshAllHitboxes()
+    else
+        sizeBox.Text = tostring(State.HitboxSize)
+    end
+end)
+
+-- 5. Hitbox Transparency Slider
+local sliderWrap = Instance.new("Frame")
+sliderWrap.LayoutOrder = 5
+sliderWrap.Size = UDim2.new(1, 0, 0, 30)
+sliderWrap.BackgroundTransparency = 1
+sliderWrap.Parent = body
+
+local transLbl = Instance.new("TextLabel")
+transLbl.Size = UDim2.new(1, 0, 0, 14)
+transLbl.BackgroundTransparency = 1
+transLbl.Text = string.format("Hitbox Transparency: %.2f", State.HitboxTransparency)
+transLbl.TextColor3 = Color3.fromRGB(190, 200, 220)
+transLbl.Font = Enum.Font.Gotham
+transLbl.TextSize = 11
+transLbl.TextXAlignment = Enum.TextXAlignment.Left
+transLbl.Parent = sliderWrap
+
+local sliderBar = Instance.new("Frame")
+sliderBar.Size = UDim2.new(1, -12, 0, 8)
+sliderBar.Position = UDim2.new(0, 6, 0, 18)
+sliderBar.BackgroundColor3 = Color3.fromRGB(50, 56, 72)
+sliderBar.BorderSizePixel = 0
+sliderBar.Parent = sliderWrap
+Instance.new("UICorner", sliderBar).CornerRadius = UDim.new(1, 0)
+
+local sliderFill = Instance.new("Frame")
+sliderFill.Size = UDim2.new(1 - State.HitboxTransparency, 0, 1, 0)
+sliderFill.BackgroundColor3 = HITBOX_COLOR
+sliderFill.BorderSizePixel = 0
+sliderFill.Parent = sliderBar
+Instance.new("UICorner", sliderFill).CornerRadius = UDim.new(1, 0)
+
+local sliderKnob = Instance.new("Frame")
+sliderKnob.Size = UDim2.new(0, 14, 0, 14)
+sliderKnob.Position = UDim2.new(1 - State.HitboxTransparency, -7, 0.5, -7)
+sliderKnob.BackgroundColor3 = Color3.new(1, 1, 1)
+sliderKnob.BorderSizePixel = 0
+sliderKnob.Parent = sliderBar
+Instance.new("UICorner", sliderKnob).CornerRadius = UDim.new(1, 0)
+
+do
+    local draggingSlider = false
+    local function updateSliderFromX(posX)
+        local rel = math.clamp((posX - sliderBar.AbsolutePosition.X) / math.max(1, sliderBar.AbsoluteSize.X), 0, 1)
+        State.HitboxTransparency = 1 - rel
+        sliderFill.Size = UDim2.new(rel, 0, 1, 0)
+        sliderKnob.Position = UDim2.new(rel, -7, 0.5, -7)
+        transLbl.Text = string.format("Hitbox Transparency: %.2f", State.HitboxTransparency)
+        if State.Hitbox then
+            refreshAllHitboxes()
+        end
+    end
+    addConn(sliderBar.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            draggingSlider = true
+            updateSliderFromX(input.Position.X)
+        end
+    end))
+    addConn(UserInputService.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            draggingSlider = false
+        end
+    end))
+    addConn(UserInputService.InputChanged:Connect(function(input)
+        if draggingSlider and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+            updateSliderFromX(input.Position.X)
+        end
+    end))
+end
+
+-- 6. Auto Aimbot toggle
+makeToggle("Auto Aimbot", 6, function(v)
     State.AutoAimbot = v
     if not v then
         genv.AimPos = nil
     end
 end)
 
--- 4. Aimbot Method cycle button
+-- 7. Aimbot Method cycle button
 local methods = { "Select Player", "Target nearest Player", "Target lowest HP Player" }
 local methodIdx = 1
 local methodBtn = Instance.new("TextButton")
-methodBtn.LayoutOrder = 4
-methodBtn.Size = UDim2.new(1, 0, 0, 28)
+methodBtn.LayoutOrder = 7
+methodBtn.Size = UDim2.new(1, 0, 0, 26)
 methodBtn.BackgroundColor3 = Color3.fromRGB(45, 52, 70)
 methodBtn.TextColor3 = Color3.fromRGB(220, 230, 250)
 methodBtn.Font = Enum.Font.GothamSemibold
@@ -551,10 +820,10 @@ methodBtn.MouseButton1Click:Connect(function()
     methodBtn.Text = "Method: " .. State.AimMethod
 end)
 
--- 5. Selected player header + Refresh
+-- 8. Selected player header + Refresh
 local selRow = Instance.new("Frame")
-selRow.LayoutOrder = 5
-selRow.Size = UDim2.new(1, 0, 0, 26)
+selRow.LayoutOrder = 8
+selRow.Size = UDim2.new(1, 0, 0, 24)
 selRow.BackgroundTransparency = 1
 selRow.Parent = body
 
@@ -581,10 +850,10 @@ refreshBtn.BorderSizePixel = 0
 refreshBtn.Parent = selRow
 Instance.new("UICorner", refreshBtn).CornerRadius = UDim.new(0, 5)
 
--- 6. Player list ScrollingFrame
+-- 9. Player list ScrollingFrame
 local listFrame = Instance.new("ScrollingFrame")
-listFrame.LayoutOrder = 6
-listFrame.Size = UDim2.new(1, 0, 0, 142)
+listFrame.LayoutOrder = 9
+listFrame.Size = UDim2.new(1, 0, 0, 120)
 listFrame.BackgroundColor3 = Color3.fromRGB(26, 30, 39)
 listFrame.BorderSizePixel = 0
 listFrame.ScrollBarThickness = 4
@@ -638,8 +907,23 @@ local function refreshPlayerList()
 end
 
 refreshBtn.MouseButton1Click:Connect(refreshPlayerList)
-addConn(Players.PlayerAdded:Connect(refreshPlayerList))
+addConn(Players.PlayerAdded:Connect(function(plr)
+    bindPlayerCharacter(plr)
+    refreshPlayerList()
+end))
 addConn(Players.PlayerRemoving:Connect(function(plr)
+    if State.PlayerCharConns[plr] then
+        pcall(function()
+            State.PlayerCharConns[plr]:Disconnect()
+        end)
+        State.PlayerCharConns[plr] = nil
+    end
+    if State.EspEntries[plr] then
+        pcall(function()
+            State.EspEntries[plr]:Destroy()
+        end)
+        State.EspEntries[plr] = nil
+    end
     if State.SelectedPlayer == plr.Name then
         State.SelectedPlayer = nil
         selLabel.Text = "Target: (None)"
@@ -653,7 +937,7 @@ local hidden = false
 hideBtn.MouseButton1Click:Connect(function()
     hidden = not hidden
     body.Visible = not hidden
-    main.Size = hidden and UDim2.new(0, 290, 0, 32) or UDim2.new(0, 290, 0, 360)
+    main.Size = hidden and UDim2.new(0, 290, 0, 32) or UDim2.new(0, 290, 0, 404)
     hideBtn.Text = hidden and "Show" or "Hide"
 end)
 
@@ -662,15 +946,18 @@ local function cleanup()
     State.Destroyed = true
     State.AutoAimbot = false
     State.EspPlayer = false
+    State.Hitbox = false
     State.BoostFps = false
     genv.AimPos = nil
     clearAllEsp()
+    restoreAllHitboxes()
     for _, c in ipairs(State.Connections) do
         pcall(function()
             c:Disconnect()
         end)
     end
     State.Connections = {}
+    State.PlayerCharConns = {}
     if gui and gui.Parent then
         gui:Destroy()
     end
