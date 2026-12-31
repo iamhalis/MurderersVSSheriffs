@@ -897,59 +897,134 @@ addConn(Players.PlayerRemoving:Connect(function(plr)
     end
 end))
 
--- Server Hop (Random) using __ServerBrowser (matching KitsuneKai / balala_backup.lua)
-local function getServerList()
-    if State.ServerListCache and (os.clock() - State.ServerListCache.At) < 30 then
-        return State.ServerListCache.List
+-- Server Hop (Random): __ServerBrowser -> Roblox Public API -> TeleportService fallback
+local function fetchPublicApiServers()
+    local results = {}
+    local cursor = ""
+    for _ = 1, 3 do
+        if State.Destroyed then
+            break
+        end
+        local url = "https://games.roblox.com/v1/games/"
+            .. tostring(game.PlaceId)
+            .. "/servers/Public?sortOrder=Asc&excludeFullGames=true&limit=100"
+            .. (cursor ~= "" and ("&cursor=" .. cursor) or "")
+        local ok, body = pcall(function()
+            local raw = game:HttpGet(url)
+            return HttpService:JSONDecode(raw)
+        end)
+        if not ok or type(body) ~= "table" or type(body.data) ~= "table" then
+            break
+        end
+        for _, v in ipairs(body.data) do
+            if type(v) == "table"
+                and type(v.id) == "string"
+                and v.id ~= game.JobId
+                and type(v.playing) == "number"
+                and type(v.maxPlayers) == "number"
+                and v.playing < v.maxPlayers
+                and not v.accessCode
+            then
+                table.insert(results, {
+                    id = v.id,
+                    playing = v.playing,
+                    maxPlayers = v.maxPlayers,
+                    source = "api",
+                })
+            end
+        end
+        if type(body.nextPageCursor) == "string" and body.nextPageCursor ~= "" then
+            cursor = body.nextPageCursor
+        else
+            break
+        end
+        if #results >= 30 then
+            break
+        end
     end
+    return results
+end
+
+local function fetchBrowserServers()
     local sb = ReplicatedStorage:FindFirstChild("__ServerBrowser")
     if not sb then
         return {}
     end
-    for attempt = 1, 3 do
-        local done = false
-        local resultList = nil
-        task.spawn(function()
-            local ok, res = pcall(sb.InvokeServer, sb, "list")
-            if ok and type(res) == "table" and next(res) then
-                resultList = res
-            end
-            done = true
-        end)
-        local t0 = os.clock()
-        repeat
-            task.wait()
-        until done or (os.clock() - t0) > 10 or State.Destroyed
-        if resultList then
-            State.ServerListCache = { At = os.clock(), List = resultList }
-            return resultList
+    local done = false
+    local rawList = nil
+    task.spawn(function()
+        local ok, res = pcall(sb.InvokeServer, sb, "list")
+        if ok and type(res) == "table" and next(res) then
+            rawList = res
         end
-        if attempt < 3 and not State.Destroyed then
-            task.wait(3.2)
+        done = true
+    end)
+    local t0 = os.clock()
+    repeat
+        task.wait(0.05)
+    until done or (os.clock() - t0) > 6 or State.Destroyed
+    if not rawList then
+        return {}
+    end
+    local results = {}
+    for jobId, info in pairs(rawList) do
+        if type(jobId) == "string" and jobId ~= game.JobId and type(info) == "table" then
+            local count = tonumber(info.Count or info.count or info.Playing)
+            local maxP = tonumber(info.MaxPlayers or info.maxPlayers) or game.Players.MaxPlayers or 12
+            if not count or count < maxP then
+                table.insert(results, {
+                    id = jobId,
+                    playing = count or 0,
+                    maxPlayers = maxP,
+                    source = "browser",
+                })
+            end
         end
     end
-    return State.ServerListCache and State.ServerListCache.List or {}
+    return results
 end
 
-local function teleportByJobId(jobId, onStatus)
-    local clean = string.lower((tostring(jobId or "")):gsub("%s", ""))
-    if #clean ~= 36 or not string.find(clean, "^%x+%-%x+%-%x+%-%x+%-%x+$") then
-        if onStatus then
-            onStatus("JobId khong hop le")
+local function getServerCandidates(forceRefresh)
+    local now = os.clock()
+    local list = nil
+    if not forceRefresh and State.ServerListCache and (now - State.ServerListCache.At) < 25 and #State.ServerListCache.List > 0 then
+        list = State.ServerListCache.List
+    else
+        -- Try Roblox Public API first (fast, reliable, handles random pagination)
+        local apiList = fetchPublicApiServers()
+        if #apiList > 0 then
+            list = apiList
+        else
+            list = fetchBrowserServers()
         end
+        if #list > 0 then
+            State.ServerListCache = { At = now, List = list }
+        end
+    end
+
+    local candidates = {}
+    for _, item in ipairs(list) do
+        if item.id ~= game.JobId and not State.HopTried[item.id] then
+            table.insert(candidates, item)
+        end
+    end
+    if #candidates == 0 and #list > 0 then
+        table.clear(State.HopTried)
+        for _, item in ipairs(list) do
+            if item.id ~= game.JobId then
+                table.insert(candidates, item)
+            end
+        end
+    end
+    return candidates
+end
+
+local function teleportToCandidate(item, onStatus)
+    local clean = string.lower((tostring(item.id or "")):gsub("%s", ""))
+    if #clean ~= 36 or not string.find(clean, "^%x+%-%x+%-%x+%-%x+%-%x+$") then
         return false
     end
     if clean == string.lower(game.JobId) then
-        if onStatus then
-            onStatus("Dang o server nay roi")
-        end
-        return false
-    end
-    local sb = ReplicatedStorage:FindFirstChild("__ServerBrowser")
-    if not sb then
-        if onStatus then
-            onStatus("Khong co __ServerBrowser")
-        end
         return false
     end
 
@@ -967,23 +1042,41 @@ local function teleportByJobId(jobId, onStatus)
     end)
 
     if onStatus then
-        onStatus("Dang vao " .. string.sub(clean, 1, 8) .. "...")
+        onStatus("Vao " .. string.sub(clean, 1, 8) .. " (" .. tostring(item.playing) .. "/" .. tostring(item.maxPlayers) .. ")")
     end
-    task.spawn(function()
-        pcall(sb.InvokeServer, sb, "teleport", clean)
-    end)
+
+    local sb = ReplicatedStorage:FindFirstChild("__ServerBrowser")
+    if item.source == "browser" and sb then
+        task.spawn(function()
+            local ok = pcall(sb.InvokeServer, sb, "teleport", clean)
+            if not ok then
+                pcall(function()
+                    TeleportService:TeleportToPlaceInstance(game.PlaceId, clean, LocalPlayer)
+                end)
+            end
+        end)
+    else
+        task.spawn(function()
+            local ok, err = pcall(function()
+                TeleportService:TeleportToPlaceInstance(game.PlaceId, clean, LocalPlayer)
+            end)
+            if not ok then
+                failedMsg = tostring(err)
+            end
+        end)
+    end
 
     local t0 = os.clock()
     repeat
         task.wait(0.1)
-    until failedMsg or State.Destroyed or (os.clock() - t0) > (inProgress and 15 or 8)
+    until failedMsg or State.Destroyed or (os.clock() - t0) > (inProgress and 15 or 7)
 
     failConn:Disconnect()
     tpConn:Disconnect()
 
     if failedMsg then
         if onStatus then
-            onStatus("Loi: " .. failedMsg)
+            onStatus("Thu sv khac...")
         end
         return false
     elseif inProgress then
@@ -992,9 +1085,6 @@ local function teleportByJobId(jobId, onStatus)
         end
         return true
     end
-    if onStatus then
-        onStatus("Server khong phan hoi")
-    end
     return false
 end
 
@@ -1002,31 +1092,40 @@ local function hopRandomServer(onStatus)
     if onStatus then
         onStatus("Dang tim server...")
     end
-    local list = getServerList()
-    local candidates = {}
-    for jobId, info in pairs(list) do
-        if jobId ~= game.JobId
-            and not State.HopTried[jobId]
-            and type(info) == "table"
-            and type(info.Count) == "number"
-        then
-            local maxP = (type(info.MaxPlayers) == "number" and info.MaxPlayers > 0) and info.MaxPlayers or 12
-            if info.Count < maxP then
-                table.insert(candidates, jobId)
-            end
-        end
-    end
+    local candidates = getServerCandidates(false)
     if #candidates == 0 then
-        table.clear(State.HopTried)
-        State.ServerListCache = nil
-        if onStatus then
-            onStatus("Het server, thu bam lai")
-        end
-        return false
+        candidates = getServerCandidates(true)
     end
-    local target = candidates[math.random(#candidates)]
-    State.HopTried[target] = true
-    return teleportByJobId(target, onStatus)
+
+    local tries = 0
+    while #candidates > 0 and tries < 4 and not State.Destroyed do
+        tries += 1
+        local idx = math.random(#candidates)
+        local item = table.remove(candidates, idx)
+        State.HopTried[item.id] = true
+        if teleportToCandidate(item, onStatus) then
+            return true
+        end
+        task.wait(0.6)
+    end
+
+    -- Final fallback: let Roblox pick any random server directly
+    if not State.Destroyed then
+        if onStatus then
+            onStatus("Fallback Roblox TP...")
+        end
+        local ok = pcall(function()
+            TeleportService:Teleport(game.PlaceId, LocalPlayer)
+        end)
+        if ok then
+            return true
+        end
+    end
+
+    if onStatus then
+        onStatus("Khong hop duoc, thu lai")
+    end
+    return false
 end
 
 -- Build compact UI + circular draggable Logo toggle
