@@ -13,6 +13,7 @@ local HttpService = game:GetService("HttpService")
 local Stats = game:GetService("Stats")
 local UserInputService = game:GetService("UserInputService")
 local Lighting = game:GetService("Lighting")
+local TeleportService = game:GetService("TeleportService")
 
 local LocalPlayer = Players.LocalPlayer
 while not LocalPlayer do
@@ -41,6 +42,9 @@ local State = {
     EspEntries = {},
     OriginalRoots = {},
     WorkspaceBoostConn = nil,
+    ServerListCache = nil,
+    HopTried = {},
+    HopBusy = false,
 }
 
 local function saveConfig()
@@ -893,6 +897,138 @@ addConn(Players.PlayerRemoving:Connect(function(plr)
     end
 end))
 
+-- Server Hop (Random) using __ServerBrowser (matching KitsuneKai / balala_backup.lua)
+local function getServerList()
+    if State.ServerListCache and (os.clock() - State.ServerListCache.At) < 30 then
+        return State.ServerListCache.List
+    end
+    local sb = ReplicatedStorage:FindFirstChild("__ServerBrowser")
+    if not sb then
+        return {}
+    end
+    for attempt = 1, 3 do
+        local done = false
+        local resultList = nil
+        task.spawn(function()
+            local ok, res = pcall(sb.InvokeServer, sb, "list")
+            if ok and type(res) == "table" and next(res) then
+                resultList = res
+            end
+            done = true
+        end)
+        local t0 = os.clock()
+        repeat
+            task.wait()
+        until done or (os.clock() - t0) > 10 or State.Destroyed
+        if resultList then
+            State.ServerListCache = { At = os.clock(), List = resultList }
+            return resultList
+        end
+        if attempt < 3 and not State.Destroyed then
+            task.wait(3.2)
+        end
+    end
+    return State.ServerListCache and State.ServerListCache.List or {}
+end
+
+local function teleportByJobId(jobId, onStatus)
+    local clean = string.lower((tostring(jobId or "")):gsub("%s", ""))
+    if #clean ~= 36 or not string.find(clean, "^%x+%-%x+%-%x+%-%x+%-%x+$") then
+        if onStatus then
+            onStatus("JobId khong hop le")
+        end
+        return false
+    end
+    if clean == string.lower(game.JobId) then
+        if onStatus then
+            onStatus("Dang o server nay roi")
+        end
+        return false
+    end
+    local sb = ReplicatedStorage:FindFirstChild("__ServerBrowser")
+    if not sb then
+        if onStatus then
+            onStatus("Khong co __ServerBrowser")
+        end
+        return false
+    end
+
+    local failedMsg = nil
+    local inProgress = false
+    local failConn = TeleportService.TeleportInitFailed:Connect(function(plr, tpResult, errMsg)
+        if plr == LocalPlayer then
+            failedMsg = tostring(errMsg or tpResult)
+        end
+    end)
+    local tpConn = LocalPlayer.OnTeleport:Connect(function(tpState)
+        if tpState == Enum.TeleportState.InProgress then
+            inProgress = true
+        end
+    end)
+
+    if onStatus then
+        onStatus("Dang vao " .. string.sub(clean, 1, 8) .. "...")
+    end
+    task.spawn(function()
+        pcall(sb.InvokeServer, sb, "teleport", clean)
+    end)
+
+    local t0 = os.clock()
+    repeat
+        task.wait(0.1)
+    until failedMsg or State.Destroyed or (os.clock() - t0) > (inProgress and 15 or 8)
+
+    failConn:Disconnect()
+    tpConn:Disconnect()
+
+    if failedMsg then
+        if onStatus then
+            onStatus("Loi: " .. failedMsg)
+        end
+        return false
+    elseif inProgress then
+        if onStatus then
+            onStatus("Dang chuyen server...")
+        end
+        return true
+    end
+    if onStatus then
+        onStatus("Server khong phan hoi")
+    end
+    return false
+end
+
+local function hopRandomServer(onStatus)
+    if onStatus then
+        onStatus("Dang tim server...")
+    end
+    local list = getServerList()
+    local candidates = {}
+    for jobId, info in pairs(list) do
+        if jobId ~= game.JobId
+            and not State.HopTried[jobId]
+            and type(info) == "table"
+            and type(info.Count) == "number"
+        then
+            local maxP = (type(info.MaxPlayers) == "number" and info.MaxPlayers > 0) and info.MaxPlayers or 12
+            if info.Count < maxP then
+                table.insert(candidates, jobId)
+            end
+        end
+    end
+    if #candidates == 0 then
+        table.clear(State.HopTried)
+        State.ServerListCache = nil
+        if onStatus then
+            onStatus("Het server, thu bam lai")
+        end
+        return false
+    end
+    local target = candidates[math.random(#candidates)]
+    State.HopTried[target] = true
+    return teleportByJobId(target, onStatus)
+end
+
 -- Build compact UI + circular draggable Logo toggle
 local gui = Instance.new("ScreenGui")
 gui.Name = "MiniPvpFpsGui"
@@ -913,8 +1049,8 @@ logoBtn.Parent = gui
 Instance.new("UICorner", logoBtn).CornerRadius = UDim.new(1, 0)
 
 local main = Instance.new("Frame")
-main.Size = UDim2.new(0, 290, 0, 210)
-main.Position = UDim2.new(0, 120, 0.5, -105)
+main.Size = UDim2.new(0, 290, 0, 244)
+main.Position = UDim2.new(0, 120, 0.5, -122)
 main.BackgroundColor3 = Color3.fromRGB(20, 23, 30)
 main.BorderSizePixel = 0
 main.ZIndex = 2
@@ -1232,6 +1368,54 @@ do
     end))
 end
 
+-- 6. Hop Server (Random) button
+local hopBtn = Instance.new("TextButton")
+hopBtn.LayoutOrder = 6
+hopBtn.Size = UDim2.new(1, 0, 0, 28)
+hopBtn.BackgroundColor3 = Color3.fromRGB(41, 128, 185)
+hopBtn.TextColor3 = Color3.fromRGB(235, 240, 250)
+hopBtn.Font = Enum.Font.GothamSemibold
+hopBtn.TextSize = 12
+hopBtn.BorderSizePixel = 0
+hopBtn.Text = "Hop Server (Random)"
+hopBtn.Parent = body
+Instance.new("UICorner", hopBtn).CornerRadius = UDim.new(0, 6)
+
+hopBtn.MouseButton1Click:Connect(function()
+    if State.HopBusy or State.Destroyed then
+        return
+    end
+    State.HopBusy = true
+    hopBtn.BackgroundColor3 = Color3.fromRGB(70, 90, 125)
+    task.spawn(function()
+        local ok = hopRandomServer(function(msg)
+            if not State.Destroyed and hopBtn and hopBtn.Parent then
+                pcall(function()
+                    hopBtn.Text = msg
+                end)
+            end
+        end)
+        if not ok and not State.Destroyed then
+            task.wait(2.5)
+            if not State.Destroyed and hopBtn and hopBtn.Parent then
+                pcall(function()
+                    hopBtn.Text = "Hop Server (Random)"
+                    hopBtn.BackgroundColor3 = Color3.fromRGB(41, 128, 185)
+                end)
+            end
+        elseif ok and not State.Destroyed then
+            task.wait(4)
+            if not State.Destroyed and hopBtn and hopBtn.Parent then
+                pcall(function()
+                    hopBtn.Text = "Hop Server (Random)"
+                    hopBtn.BackgroundColor3 = Color3.fromRGB(41, 128, 185)
+                end)
+            end
+        end
+        State.HopBusy = false
+    end)
+end)
+
 -- Mini FPS / Ping Counter badge (draggable, stays visible when menu is hidden)
 local statsBadge = Instance.new("Frame")
 statsBadge.Name = "MiniStatsBadge"
@@ -1308,7 +1492,7 @@ local hidden = false
 hideBtn.MouseButton1Click:Connect(function()
     hidden = not hidden
     body.Visible = not hidden
-    main.Size = hidden and UDim2.new(0, 290, 0, 32) or UDim2.new(0, 290, 0, 210)
+    main.Size = hidden and UDim2.new(0, 290, 0, 32) or UDim2.new(0, 290, 0, 244)
     hideBtn.Text = hidden and "Show" or "Hide"
 end)
 
