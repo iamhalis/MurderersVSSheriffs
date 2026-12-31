@@ -33,13 +33,22 @@ local State = {
     BoostMode = "OFF", -- "OFF" | "Normal" | "Ultra"
     BoostRunId = 0,
     EspPlayer = false,
+    ShowUsername = false,
     Hitbox = false,
     HitboxSize = 6,
     HitboxTransparency = 0.5,
+    HitboxKey = "",
+    HitboxFloatVisible = false,
+    AimEnabled = false,
+    AimTargetName = "Nearest",
+    AimKey = "Ctrl",
+    AimFloatVisible = false,
+    BindingTarget = nil,
     Destroyed = false,
     Connections = {},
     PlayerCharConns = {},
     EspEntries = {},
+    NameTagEntries = {},
     OriginalRoots = {},
     WorkspaceBoostConn = nil,
     ServerListCache = nil,
@@ -55,9 +64,14 @@ local function saveConfig()
         local data = {
             BoostMode = State.BoostMode,
             EspPlayer = State.EspPlayer,
+            ShowUsername = State.ShowUsername,
             Hitbox = State.Hitbox,
             HitboxSize = State.HitboxSize,
             HitboxTransparency = State.HitboxTransparency,
+            HitboxKey = State.HitboxKey,
+            HitboxFloatVisible = State.HitboxFloatVisible,
+            AimKey = State.AimKey,
+            AimFloatVisible = State.AimFloatVisible,
         }
         writefile(CONFIG_FILE, HttpService:JSONEncode(data))
     end)
@@ -82,6 +96,9 @@ local function loadConfig()
         if type(data.EspPlayer) == "boolean" then
             State.EspPlayer = data.EspPlayer
         end
+        if type(data.ShowUsername) == "boolean" then
+            State.ShowUsername = data.ShowUsername
+        end
         if type(data.Hitbox) == "boolean" then
             State.Hitbox = data.Hitbox
         end
@@ -90,6 +107,18 @@ local function loadConfig()
         end
         if type(data.HitboxTransparency) == "number" then
             State.HitboxTransparency = math.clamp(data.HitboxTransparency, 0, 1)
+        end
+        if type(data.HitboxKey) == "string" then
+            State.HitboxKey = data.HitboxKey
+        end
+        if type(data.HitboxFloatVisible) == "boolean" then
+            State.HitboxFloatVisible = data.HitboxFloatVisible
+        end
+        if type(data.AimKey) == "string" then
+            State.AimKey = data.AimKey
+        end
+        if type(data.AimFloatVisible) == "boolean" then
+            State.AimFloatVisible = data.AimFloatVisible
         end
     end)
 end
@@ -819,6 +848,120 @@ local function updateEspPlayers()
     end
 end
 
+-- Show Username (BillboardGui above player Head)
+local function clearAllNameTags()
+    for plr, entry in pairs(State.NameTagEntries) do
+        if entry and entry.Gui then
+            pcall(function()
+                entry.Gui:Destroy()
+            end)
+        end
+        State.NameTagEntries[plr] = nil
+    end
+end
+
+local function applyNameTag(player, character)
+    if State.Destroyed or not player or player == LocalPlayer or not character then
+        return
+    end
+    local adornee = character:FindFirstChild("Head") or character:FindFirstChild("HumanoidRootPart")
+    local hum = character:FindFirstChildOfClass("Humanoid")
+    if not adornee or (hum and hum.Health <= 0) then
+        if State.NameTagEntries[player] then
+            pcall(function()
+                State.NameTagEntries[player].Gui:Destroy()
+            end)
+            State.NameTagEntries[player] = nil
+        end
+        return
+    end
+
+    local entry = State.NameTagEntries[player]
+    if entry and (not entry.Gui or not entry.Gui.Parent or entry.Gui.Adornee ~= adornee) then
+        if entry.Gui then
+            pcall(function()
+                entry.Gui:Destroy()
+            end)
+        end
+        entry = nil
+    end
+
+    if not entry then
+        local existing = adornee:FindFirstChild("MiniPlayerNameTag")
+        if existing and existing:IsA("BillboardGui") then
+            existing:Destroy()
+        end
+        local bb = Instance.new("BillboardGui")
+        bb.Name = "MiniPlayerNameTag"
+        bb.Adornee = adornee
+        bb.Size = UDim2.new(0, 200, 0, 24)
+        bb.StudsOffset = Vector3.new(0, 2.8, 0)
+        bb.AlwaysOnTop = true
+        bb.MaxDistance = 3000
+        bb.LightInfluence = 0
+        bb.Parent = adornee
+
+        local lbl = Instance.new("TextLabel")
+        lbl.Name = "NameText"
+        lbl.Size = UDim2.new(1, 0, 1, 0)
+        lbl.BackgroundTransparency = 1
+        lbl.Font = Enum.Font.GothamBold
+        lbl.TextSize = 12
+        lbl.TextColor3 = Color3.fromRGB(255, 255, 255)
+        lbl.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
+        lbl.TextStrokeTransparency = 0.25
+        lbl.Parent = bb
+
+        entry = { Gui = bb, Label = lbl }
+        State.NameTagEntries[player] = entry
+    end
+
+    local baseName = (player.DisplayName and player.DisplayName ~= "" and player.DisplayName ~= player.Name)
+        and (player.DisplayName .. " (@" .. player.Name .. ")")
+        or player.Name
+    local myChar = LocalPlayer.Character
+    local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
+    if myRoot then
+        local dist = math.floor((adornee.Position - myRoot.Position).Magnitude)
+        entry.Label.Text = baseName .. " [" .. tostring(dist) .. "m]"
+    else
+        entry.Label.Text = baseName
+    end
+    entry.Gui.Enabled = State.ShowUsername
+end
+
+local function updateNameTags()
+    if not State.ShowUsername or State.Destroyed then
+        clearAllNameTags()
+        return
+    end
+    local activePlayers = {}
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer then
+            activePlayers[plr] = true
+            local char = getPlayerCharacter(plr)
+            if char then
+                applyNameTag(plr, char)
+            elseif State.NameTagEntries[plr] then
+                pcall(function()
+                    State.NameTagEntries[plr].Gui:Destroy()
+                end)
+                State.NameTagEntries[plr] = nil
+            end
+        end
+    end
+    for plr, entry in pairs(State.NameTagEntries) do
+        if not activePlayers[plr] then
+            if entry and entry.Gui then
+                pcall(function()
+                    entry.Gui:Destroy()
+                end)
+            end
+            State.NameTagEntries[plr] = nil
+        end
+    end
+end
+
 local function bindPlayerCharacter(plr)
     if plr == LocalPlayer then
         return
@@ -853,6 +996,12 @@ local function bindPlayerCharacter(plr)
             if hum then
                 diedConn = addConn(hum.Died:Connect(function()
                     restoreHitboxForRoot(root)
+                    if State.NameTagEntries[plr] then
+                        pcall(function()
+                            State.NameTagEntries[plr].Gui:Destroy()
+                        end)
+                        State.NameTagEntries[plr] = nil
+                    end
                 end))
                 table.insert(conns, diedConn)
             end
@@ -863,6 +1012,9 @@ local function bindPlayerCharacter(plr)
             end
             if State.EspPlayer then
                 applyHighlightEsp(plr, char)
+            end
+            if State.ShowUsername and hum and hum.Health > 0 then
+                applyNameTag(plr, char)
             end
         end)
     end
@@ -894,6 +1046,12 @@ addConn(Players.PlayerRemoving:Connect(function(plr)
             State.EspEntries[plr]:Destroy()
         end)
         State.EspEntries[plr] = nil
+    end
+    if State.NameTagEntries[plr] then
+        pcall(function()
+            State.NameTagEntries[plr].Gui:Destroy()
+        end)
+        State.NameTagEntries[plr] = nil
     end
 end))
 
@@ -1128,7 +1286,43 @@ local function hopRandomServer(onStatus)
     return false
 end
 
--- Build compact UI + circular draggable Logo toggle
+local function getAimTargetPart()
+    local myChar = LocalPlayer.Character
+    local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
+    if not myRoot then
+        return nil
+    end
+
+    if State.AimTargetName and State.AimTargetName ~= "Nearest" then
+        local targetPlr = Players:FindFirstChild(State.AimTargetName)
+        if targetPlr and targetPlr ~= LocalPlayer and targetPlr.Character then
+            local tHum = targetPlr.Character:FindFirstChildOfClass("Humanoid")
+            local tRoot = targetPlr.Character:FindFirstChild("HumanoidRootPart")
+            if tHum and tHum.Health > 0 and tRoot then
+                return tRoot
+            end
+        end
+    end
+
+    local bestRoot = nil
+    local bestDist = 2500
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer and plr.Character then
+            local tHum = plr.Character:FindFirstChildOfClass("Humanoid")
+            local tRoot = plr.Character:FindFirstChild("HumanoidRootPart")
+            if tHum and tHum.Health > 0 and tRoot then
+                local d = (tRoot.Position - myRoot.Position).Magnitude
+                if d < bestDist then
+                    bestDist = d
+                    bestRoot = tRoot
+                end
+            end
+        end
+    end
+    return bestRoot
+end
+
+-- Build Fluent-style translucent tabbed UI + circular draggable Logo toggle
 local gui = Instance.new("ScreenGui")
 gui.Name = "MiniPvpFpsGui"
 gui.ResetOnSpawn = false
@@ -1137,65 +1331,91 @@ gui.Parent = GuiRoot
 
 local logoBtn = Instance.new("ImageButton")
 logoBtn.Name = "LogoToggle"
-logoBtn.Size = UDim2.new(0, 64, 0, 64)
-logoBtn.Position = UDim2.new(0, 40, 0, 40)
-logoBtn.BackgroundColor3 = Color3.fromRGB(20, 23, 30)
+logoBtn.Size = UDim2.new(0, 62, 0, 62)
+logoBtn.Position = UDim2.new(0, 28, 0, 40)
+logoBtn.BackgroundColor3 = Color3.fromRGB(24, 24, 28)
 logoBtn.BackgroundTransparency = 0.2
 logoBtn.Image = LOGO_IMAGE
 logoBtn.BorderSizePixel = 0
-logoBtn.ZIndex = 2
+logoBtn.ZIndex = 3
 logoBtn.Parent = gui
 Instance.new("UICorner", logoBtn).CornerRadius = UDim.new(1, 0)
 
+local WIN_W, WIN_H = 470, 330
+local SIDEBAR_W = 128
+
 local main = Instance.new("Frame")
-main.Size = UDim2.new(0, 290, 0, 244)
-main.Position = UDim2.new(0, 120, 0.5, -122)
-main.BackgroundColor3 = Color3.fromRGB(20, 23, 30)
+main.Name = "FluentWindow"
+main.Size = UDim2.new(0, WIN_W, 0, WIN_H)
+main.Position = UDim2.new(0.5, -math.floor(WIN_W / 2), 0.5, -math.floor(WIN_H / 2))
+main.BackgroundColor3 = Color3.fromRGB(22, 22, 26)
+main.BackgroundTransparency = 0.08
 main.BorderSizePixel = 0
 main.ZIndex = 2
+main.ClipsDescendants = true
 main.Parent = gui
-Instance.new("UICorner", main).CornerRadius = UDim.new(0, 8)
+Instance.new("UICorner", main).CornerRadius = UDim.new(0, 10)
 
 local stroke = Instance.new("UIStroke")
-stroke.Color = Color3.fromRGB(58, 66, 86)
+stroke.Color = Color3.fromRGB(72, 74, 84)
 stroke.Thickness = 1
+stroke.Transparency = 0.25
 stroke.Parent = main
 
+-- Top title bar
 local topBar = Instance.new("Frame")
-topBar.Size = UDim2.new(1, 0, 0, 32)
-topBar.BackgroundColor3 = Color3.fromRGB(30, 34, 45)
+topBar.Size = UDim2.new(1, 0, 0, 38)
+topBar.BackgroundTransparency = 1
 topBar.BorderSizePixel = 0
 topBar.Parent = main
-Instance.new("UICorner", topBar).CornerRadius = UDim.new(0, 8)
 
 local titleLbl = Instance.new("TextLabel")
-titleLbl.Size = UDim2.new(1, -110, 1, 0)
-titleLbl.Position = UDim2.new(0, 10, 0, 0)
+titleLbl.Size = UDim2.new(0, 92, 1, 0)
+titleLbl.Position = UDim2.new(0, 14, 0, 0)
 titleLbl.BackgroundTransparency = 1
-titleLbl.Text = "Mini FPS + ESP + Hitbox"
-titleLbl.TextColor3 = Color3.fromRGB(235, 240, 250)
+titleLbl.Text = "MiniPvpFps"
+titleLbl.TextColor3 = Color3.fromRGB(240, 242, 248)
 titleLbl.Font = Enum.Font.GothamBold
 titleLbl.TextSize = 13
 titleLbl.TextXAlignment = Enum.TextXAlignment.Left
 titleLbl.Parent = topBar
 
-local function makeTopBtn(text, w, xOffset, bg)
+local creditLbl = Instance.new("TextLabel")
+creditLbl.Size = UDim2.new(0, 140, 1, 0)
+creditLbl.Position = UDim2.new(0, 102, 0, 0)
+creditLbl.BackgroundTransparency = 1
+creditLbl.Text = "by @iamhalis"
+creditLbl.TextColor3 = Color3.fromRGB(140, 144, 158)
+creditLbl.Font = Enum.Font.Gotham
+creditLbl.TextSize = 12
+creditLbl.TextXAlignment = Enum.TextXAlignment.Left
+creditLbl.Parent = topBar
+
+local function makeTopIconBtn(text, xOffset, hoverBg)
     local b = Instance.new("TextButton")
-    b.Size = UDim2.new(0, w, 0, 22)
-    b.Position = UDim2.new(1, xOffset, 0, 5)
-    b.BackgroundColor3 = bg
+    b.Size = UDim2.new(0, 30, 0, 24)
+    b.Position = UDim2.new(1, xOffset, 0, 7)
+    b.BackgroundColor3 = hoverBg
+    b.BackgroundTransparency = 1
     b.Text = text
-    b.TextColor3 = Color3.new(1, 1, 1)
-    b.Font = Enum.Font.GothamSemibold
-    b.TextSize = 11
+    b.TextColor3 = Color3.fromRGB(210, 214, 224)
+    b.Font = Enum.Font.GothamBold
+    b.TextSize = 14
     b.BorderSizePixel = 0
+    b.AutoButtonColor = false
     b.Parent = topBar
-    Instance.new("UICorner", b).CornerRadius = UDim.new(0, 5)
+    Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
+    b.MouseEnter:Connect(function()
+        b.BackgroundTransparency = 0.25
+    end)
+    b.MouseLeave:Connect(function()
+        b.BackgroundTransparency = 1
+    end)
     return b
 end
 
-local hideBtn = makeTopBtn("Hide", 44, -104, Color3.fromRGB(87, 96, 111))
-local destroyBtn = makeTopBtn("Destroy", 52, -56, Color3.fromRGB(192, 57, 43))
+local hideBtn = makeTopIconBtn("—", -70, Color3.fromRGB(70, 74, 88))
+local destroyBtn = makeTopIconBtn("×", -36, Color3.fromRGB(192, 57, 43))
 
 -- Dragging helper (supports mouse & touch; tap without dragging fires onClick)
 local function makeDraggable(handle, target, onClick)
@@ -1234,32 +1454,207 @@ makeDraggable(logoBtn, logoBtn, function()
     main.Visible = not main.Visible
 end)
 
-local body = Instance.new("Frame")
-body.Size = UDim2.new(1, -16, 1, -40)
-body.Position = UDim2.new(0, 8, 0, 36)
-body.BackgroundTransparency = 1
-body.Parent = main
+-- Sidebar + Content divider
+local topDivider = Instance.new("Frame")
+topDivider.Size = UDim2.new(1, 0, 0, 1)
+topDivider.Position = UDim2.new(0, 0, 0, 38)
+topDivider.BackgroundColor3 = Color3.fromRGB(58, 60, 68)
+topDivider.BackgroundTransparency = 0.55
+topDivider.BorderSizePixel = 0
+topDivider.Parent = main
 
-local bodyLayout = Instance.new("UIListLayout")
-bodyLayout.Padding = UDim.new(0, 6)
-bodyLayout.SortOrder = Enum.SortOrder.LayoutOrder
-bodyLayout.Parent = body
+local sidebar = Instance.new("Frame")
+sidebar.Size = UDim2.new(0, SIDEBAR_W, 1, -39)
+sidebar.Position = UDim2.new(0, 0, 0, 39)
+sidebar.BackgroundTransparency = 1
+sidebar.Parent = main
 
-local function makeToggle(labelText, order, initialValue, onChanged)
+local sidePad = Instance.new("UIPadding")
+sidePad.PaddingTop = UDim.new(0, 10)
+sidePad.PaddingLeft = UDim.new(0, 8)
+sidePad.PaddingRight = UDim.new(0, 8)
+sidePad.Parent = sidebar
+
+local sideLayout = Instance.new("UIListLayout")
+sideLayout.Padding = UDim.new(0, 4)
+sideLayout.SortOrder = Enum.SortOrder.LayoutOrder
+sideLayout.Parent = sidebar
+
+local sideDivider = Instance.new("Frame")
+sideDivider.Size = UDim2.new(0, 1, 1, -39)
+sideDivider.Position = UDim2.new(0, SIDEBAR_W, 0, 39)
+sideDivider.BackgroundColor3 = Color3.fromRGB(58, 60, 68)
+sideDivider.BackgroundTransparency = 0.55
+sideDivider.BorderSizePixel = 0
+sideDivider.Parent = main
+
+local contentArea = Instance.new("Frame")
+contentArea.Size = UDim2.new(1, -(SIDEBAR_W + 1), 1, -39)
+contentArea.Position = UDim2.new(0, SIDEBAR_W + 1, 0, 39)
+contentArea.BackgroundTransparency = 1
+contentArea.Parent = main
+
+local pageTitleLbl = Instance.new("TextLabel")
+pageTitleLbl.Size = UDim2.new(1, -28, 0, 30)
+pageTitleLbl.Position = UDim2.new(0, 16, 0, 10)
+pageTitleLbl.BackgroundTransparency = 1
+pageTitleLbl.Text = "Aim"
+pageTitleLbl.TextColor3 = Color3.fromRGB(245, 246, 250)
+pageTitleLbl.Font = Enum.Font.GothamBold
+pageTitleLbl.TextSize = 20
+pageTitleLbl.TextXAlignment = Enum.TextXAlignment.Left
+pageTitleLbl.Parent = contentArea
+
+-- Tab system
+local tabBtns = {}
+local tabIndicators = {}
+local tabPages = {}
+local activeTabName = nil
+
+local function selectTab(name)
+    activeTabName = name
+    pageTitleLbl.Text = name
+    for k, page in pairs(tabPages) do
+        local isActive = (k == name)
+        page.Visible = isActive
+        local b = tabBtns[k]
+        local ind = tabIndicators[k]
+        if b then
+            b.BackgroundTransparency = isActive and 0.6 or 1
+            b.TextColor3 = isActive and Color3.fromRGB(245, 246, 250) or Color3.fromRGB(168, 172, 184)
+        end
+        if ind then
+            ind.Visible = isActive
+        end
+    end
+end
+
+local function createTab(name, icon, order)
     local btn = Instance.new("TextButton")
     btn.LayoutOrder = order
-    btn.Size = UDim2.new(1, 0, 0, 28)
-    btn.TextColor3 = Color3.fromRGB(235, 240, 250)
+    btn.Size = UDim2.new(1, 0, 0, 32)
+    btn.BackgroundColor3 = Color3.fromRGB(58, 62, 74)
+    btn.BackgroundTransparency = 1
+    btn.Text = "   " .. icon .. "   " .. name
+    btn.TextColor3 = Color3.fromRGB(168, 172, 184)
     btn.Font = Enum.Font.GothamSemibold
     btn.TextSize = 12
+    btn.TextXAlignment = Enum.TextXAlignment.Left
     btn.BorderSizePixel = 0
-    btn.Parent = body
+    btn.AutoButtonColor = false
+    btn.Parent = sidebar
     Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
 
+    local indicator = Instance.new("Frame")
+    indicator.Size = UDim2.new(0, 3, 0, 16)
+    indicator.Position = UDim2.new(0, 2, 0.5, -8)
+    indicator.BackgroundColor3 = Color3.fromRGB(96, 175, 255)
+    indicator.BorderSizePixel = 0
+    indicator.Visible = false
+    indicator.Parent = btn
+    Instance.new("UICorner", indicator).CornerRadius = UDim.new(1, 0)
+
+    local page = Instance.new("ScrollingFrame")
+    page.Name = name .. "Page"
+    page.Size = UDim2.new(1, -24, 1, -54)
+    page.Position = UDim2.new(0, 14, 0, 44)
+    page.BackgroundTransparency = 1
+    page.BorderSizePixel = 0
+    page.ScrollBarThickness = 3
+    page.ScrollBarImageColor3 = Color3.fromRGB(95, 100, 118)
+    page.AutomaticCanvasSize = Enum.AutomaticSize.Y
+    page.CanvasSize = UDim2.new(0, 0, 0, 0)
+    page.Visible = false
+    page.Parent = contentArea
+
+    local pLayout = Instance.new("UIListLayout")
+    pLayout.Padding = UDim.new(0, 6)
+    pLayout.SortOrder = Enum.SortOrder.LayoutOrder
+    pLayout.Parent = page
+
+    local pPad = Instance.new("UIPadding")
+    pPad.PaddingTop = UDim.new(0, 2)
+    pPad.PaddingBottom = UDim.new(0, 10)
+    pPad.PaddingRight = UDim.new(0, 6)
+    pPad.Parent = page
+
+    btn.MouseButton1Click:Connect(function()
+        selectTab(name)
+    end)
+
+    tabBtns[name] = btn
+    tabIndicators[name] = indicator
+    tabPages[name] = page
+    return page
+end
+
+-- Fluent card widget builders
+local function makeSection(parent, order, text)
+    local lbl = Instance.new("TextLabel")
+    lbl.LayoutOrder = order
+    lbl.Size = UDim2.new(1, 0, 0, 18)
+    lbl.BackgroundTransparency = 1
+    lbl.Text = text
+    lbl.TextColor3 = Color3.fromRGB(150, 156, 172)
+    lbl.Font = Enum.Font.GothamBold
+    lbl.TextSize = 11
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.Parent = parent
+    return lbl
+end
+
+local function makeCardStroke(inst)
+    local st = Instance.new("UIStroke")
+    st.Color = Color3.fromRGB(72, 76, 88)
+    st.Thickness = 1
+    st.Transparency = 0.5
+    st.Parent = inst
+end
+
+local function makeToggle(parent, labelText, order, initialValue, onChanged, accentColor)
+    local btn = Instance.new("TextButton")
+    btn.LayoutOrder = order
+    btn.Size = UDim2.new(1, 0, 0, 32)
+    btn.BackgroundColor3 = Color3.fromRGB(38, 40, 48)
+    btn.BackgroundTransparency = 0.2
+    btn.Text = ""
+    btn.BorderSizePixel = 0
+    btn.AutoButtonColor = false
+    btn.Parent = parent
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 7)
+    makeCardStroke(btn)
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(1, -64, 1, 0)
+    lbl.Position = UDim2.new(0, 12, 0, 0)
+    lbl.BackgroundTransparency = 1
+    lbl.Text = labelText
+    lbl.TextColor3 = Color3.fromRGB(235, 238, 246)
+    lbl.Font = Enum.Font.GothamSemibold
+    lbl.TextSize = 12
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.Parent = btn
+
+    local pill = Instance.new("Frame")
+    pill.Size = UDim2.new(0, 38, 0, 18)
+    pill.Position = UDim2.new(1, -48, 0.5, -9)
+    pill.BorderSizePixel = 0
+    pill.Parent = btn
+    Instance.new("UICorner", pill).CornerRadius = UDim.new(1, 0)
+
+    local dot = Instance.new("Frame")
+    dot.Size = UDim2.new(0, 14, 0, 14)
+    dot.BackgroundColor3 = Color3.new(1, 1, 1)
+    dot.BorderSizePixel = 0
+    dot.Parent = pill
+    Instance.new("UICorner", dot).CornerRadius = UDim.new(1, 0)
+
+    local onBg = accentColor or Color3.fromRGB(76, 165, 255)
+    local offBg = Color3.fromRGB(64, 68, 80)
     local value = initialValue and true or false
     local function render()
-        btn.BackgroundColor3 = value and Color3.fromRGB(39, 174, 96) or Color3.fromRGB(36, 41, 54)
-        btn.Text = labelText .. (value and ": ON" or ": OFF")
+        pill.BackgroundColor3 = value and onBg or offBg
+        dot.Position = value and UDim2.new(1, -16, 0.5, -7) or UDim2.new(0, 2, 0.5, -7)
     end
     local function set(v, skipSave)
         value = v and true or false
@@ -1273,69 +1668,318 @@ local function makeToggle(labelText, order, initialValue, onChanged)
     return btn, set
 end
 
--- 1. Boost Fps mode button (OFF -> Normal -> Ultra -> OFF)
-local boostModes = { "OFF", "Normal", "Ultra" }
-local boostColors = {
-    OFF = Color3.fromRGB(36, 41, 54),
-    Normal = Color3.fromRGB(39, 174, 96),
-    Ultra = Color3.fromRGB(230, 126, 34),
-}
-local boostIdx = table.find(boostModes, State.BoostMode) or 1
-local boostBtn = Instance.new("TextButton")
-boostBtn.LayoutOrder = 1
-boostBtn.Size = UDim2.new(1, 0, 0, 28)
-boostBtn.BackgroundColor3 = boostColors[State.BoostMode] or boostColors.OFF
-boostBtn.TextColor3 = Color3.fromRGB(235, 240, 250)
-boostBtn.Font = Enum.Font.GothamSemibold
-boostBtn.TextSize = 12
-boostBtn.BorderSizePixel = 0
-boostBtn.Text = "Boost Fps: " .. State.BoostMode
-boostBtn.Parent = body
-Instance.new("UICorner", boostBtn).CornerRadius = UDim.new(0, 6)
+local function makeActionBtn(parent, order, text, color)
+    local btn = Instance.new("TextButton")
+    btn.LayoutOrder = order
+    btn.Size = UDim2.new(1, 0, 0, 32)
+    btn.BackgroundColor3 = color or Color3.fromRGB(48, 52, 64)
+    btn.BackgroundTransparency = 0.15
+    btn.TextColor3 = Color3.fromRGB(240, 242, 248)
+    btn.Font = Enum.Font.GothamSemibold
+    btn.TextSize = 12
+    btn.BorderSizePixel = 0
+    btn.Text = text
+    btn.Parent = parent
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 7)
+    makeCardStroke(btn)
+    return btn
+end
 
-boostBtn.MouseButton1Click:Connect(function()
-    boostIdx = boostIdx % #boostModes + 1
-    local mode = boostModes[boostIdx]
-    State.BoostMode = mode
-    boostBtn.BackgroundColor3 = boostColors[mode]
-    boostBtn.Text = "Boost Fps: " .. mode
-    applyBoostFps(mode)
+local function formatBindKey(k)
+    if k == "" or k == nil then
+        return "None"
+    elseif k == "LeftControl" or k == "RightControl" or k == "Ctrl" then
+        return "Ctrl"
+    end
+    return tostring(k)
+end
+
+local function matchesBindKey(savedKey, keyCode)
+    if savedKey == "" or savedKey == nil then
+        return false
+    end
+    if savedKey == "Ctrl" then
+        return keyCode == Enum.KeyCode.LeftControl or keyCode == Enum.KeyCode.RightControl
+    end
+    return keyCode.Name == savedKey
+end
+
+-- Create 3 clean tabs matching features
+local aimPage = createTab("Aim", "◎", 1)
+local visualPage = createTab("Visual", "◉", 2)
+local miscPage = createTab("Misc", "•••", 3)
+
+-- Floating draggable buttons (independent from main window)
+local aimFloatBtn = Instance.new("TextButton")
+aimFloatBtn.Name = "MiniAimFloatBtn"
+aimFloatBtn.Size = UDim2.new(0, 88, 0, 32)
+aimFloatBtn.Position = UDim2.new(1, -104, 0.5, -18)
+aimFloatBtn.BackgroundColor3 = Color3.fromRGB(36, 41, 54)
+aimFloatBtn.BackgroundTransparency = 0.15
+aimFloatBtn.TextColor3 = Color3.fromRGB(235, 240, 250)
+aimFloatBtn.Font = Enum.Font.GothamBold
+aimFloatBtn.TextSize = 12
+aimFloatBtn.Text = "AIM: OFF"
+aimFloatBtn.BorderSizePixel = 0
+aimFloatBtn.ZIndex = 3
+aimFloatBtn.Visible = State.AimFloatVisible
+aimFloatBtn.Parent = gui
+Instance.new("UICorner", aimFloatBtn).CornerRadius = UDim.new(0, 8)
+local aimFloatStroke = Instance.new("UIStroke")
+aimFloatStroke.Color = Color3.fromRGB(70, 80, 105)
+aimFloatStroke.Thickness = 1
+aimFloatStroke.Parent = aimFloatBtn
+
+local hbFloatBtn = Instance.new("TextButton")
+hbFloatBtn.Name = "MiniHitboxFloatBtn"
+hbFloatBtn.Size = UDim2.new(0, 88, 0, 32)
+hbFloatBtn.Position = UDim2.new(1, -104, 0.5, 22)
+hbFloatBtn.BackgroundColor3 = State.Hitbox and Color3.fromRGB(0, 140, 215) or Color3.fromRGB(36, 41, 54)
+hbFloatBtn.BackgroundTransparency = 0.15
+hbFloatBtn.TextColor3 = Color3.fromRGB(235, 240, 250)
+hbFloatBtn.Font = Enum.Font.GothamBold
+hbFloatBtn.TextSize = 12
+hbFloatBtn.Text = State.Hitbox and "HB: ON" or "HB: OFF"
+hbFloatBtn.BorderSizePixel = 0
+hbFloatBtn.ZIndex = 3
+hbFloatBtn.Visible = State.HitboxFloatVisible
+hbFloatBtn.Parent = gui
+Instance.new("UICorner", hbFloatBtn).CornerRadius = UDim.new(0, 8)
+local hbFloatStroke = Instance.new("UIStroke")
+hbFloatStroke.Color = Color3.fromRGB(70, 80, 105)
+hbFloatStroke.Thickness = 1
+hbFloatStroke.Parent = hbFloatBtn
+
+-- ==================== TAB 1: AIM ====================
+makeSection(aimPage, 1, "AIMBOT")
+
+local function syncAimUi()
+    local onColor = Color3.fromRGB(220, 70, 70)
+    local offColor = Color3.fromRGB(36, 41, 54)
+    aimFloatBtn.BackgroundColor3 = State.AimEnabled and onColor or offColor
+    aimFloatBtn.Text = State.AimEnabled and "AIM: ON" or "AIM: OFF"
+end
+
+local _, setAimToggle = makeToggle(aimPage, "Aim Selected", 2, State.AimEnabled, function(v)
+    State.AimEnabled = v
+    syncAimUi()
+end, Color3.fromRGB(220, 70, 70))
+
+makeDraggable(aimFloatBtn, aimFloatBtn, function()
+    setAimToggle(not State.AimEnabled, true)
+end)
+
+-- Collapsible Aim Target dropdown
+local DROP_LIST_HEIGHT = 96
+local aimDropdownOpen = false
+local aimDropWrap = Instance.new("Frame")
+aimDropWrap.LayoutOrder = 3
+aimDropWrap.Size = UDim2.new(1, 0, 0, 30)
+aimDropWrap.BackgroundTransparency = 1
+aimDropWrap.ClipsDescendants = true
+aimDropWrap.Parent = aimPage
+
+local aimDropHeader = Instance.new("TextButton")
+aimDropHeader.Size = UDim2.new(1, 0, 0, 30)
+aimDropHeader.BackgroundColor3 = Color3.fromRGB(38, 40, 48)
+aimDropHeader.BackgroundTransparency = 0.2
+aimDropHeader.TextColor3 = Color3.fromRGB(235, 238, 246)
+aimDropHeader.Font = Enum.Font.GothamSemibold
+aimDropHeader.TextSize = 11
+aimDropHeader.BorderSizePixel = 0
+aimDropHeader.Text = "Target: " .. tostring(State.AimTargetName) .. "  ▾"
+aimDropHeader.Parent = aimDropWrap
+Instance.new("UICorner", aimDropHeader).CornerRadius = UDim.new(0, 7)
+makeCardStroke(aimDropHeader)
+
+local aimDropList = Instance.new("ScrollingFrame")
+aimDropList.Size = UDim2.new(1, 0, 0, DROP_LIST_HEIGHT)
+aimDropList.Position = UDim2.new(0, 0, 0, 34)
+aimDropList.BackgroundColor3 = Color3.fromRGB(28, 30, 36)
+aimDropList.BorderSizePixel = 0
+aimDropList.ScrollBarThickness = 3
+aimDropList.AutomaticCanvasSize = Enum.AutomaticSize.Y
+aimDropList.CanvasSize = UDim2.new(0, 0, 0, 0)
+aimDropList.Visible = false
+aimDropList.Parent = aimDropWrap
+Instance.new("UICorner", aimDropList).CornerRadius = UDim.new(0, 7)
+makeCardStroke(aimDropList)
+
+local aimDropPad = Instance.new("UIPadding")
+aimDropPad.PaddingTop = UDim.new(0, 4)
+aimDropPad.PaddingBottom = UDim.new(0, 4)
+aimDropPad.PaddingLeft = UDim.new(0, 4)
+aimDropPad.PaddingRight = UDim.new(0, 4)
+aimDropPad.Parent = aimDropList
+
+local aimDropLayout = Instance.new("UIListLayout")
+aimDropLayout.Padding = UDim.new(0, 3)
+aimDropLayout.SortOrder = Enum.SortOrder.LayoutOrder
+aimDropLayout.Parent = aimDropList
+
+local function setAimDropdownOpen(open)
+    aimDropdownOpen = open and true or false
+    aimDropList.Visible = aimDropdownOpen
+    aimDropWrap.Size = aimDropdownOpen and UDim2.new(1, 0, 0, 34 + DROP_LIST_HEIGHT) or UDim2.new(1, 0, 0, 30)
+    aimDropHeader.Text = "Target: " .. tostring(State.AimTargetName) .. (aimDropdownOpen and "  ▴" or "  ▾")
+end
+
+local function populateAimDropdown()
+    for _, child in ipairs(aimDropList:GetChildren()) do
+        if child:IsA("TextButton") then
+            child:Destroy()
+        end
+    end
+    local names = { "Nearest" }
+    local others = {}
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer then
+            table.insert(others, plr.Name)
+        end
+    end
+    table.sort(others)
+    for _, n in ipairs(others) do
+        table.insert(names, n)
+    end
+    for idx, name in ipairs(names) do
+        local itemBtn = Instance.new("TextButton")
+        itemBtn.LayoutOrder = idx
+        itemBtn.Size = UDim2.new(1, 0, 0, 22)
+        itemBtn.BackgroundColor3 = (name == State.AimTargetName) and Color3.fromRGB(56, 130, 210) or Color3.fromRGB(42, 46, 56)
+        itemBtn.TextColor3 = Color3.fromRGB(235, 240, 250)
+        itemBtn.Font = Enum.Font.Gotham
+        itemBtn.TextSize = 11
+        itemBtn.Text = name
+        itemBtn.BorderSizePixel = 0
+        itemBtn.Parent = aimDropList
+        Instance.new("UICorner", itemBtn).CornerRadius = UDim.new(0, 5)
+        itemBtn.MouseButton1Click:Connect(function()
+            State.AimTargetName = name
+            setAimDropdownOpen(false)
+        end)
+    end
+end
+
+aimDropHeader.MouseButton1Click:Connect(function()
+    if aimDropdownOpen then
+        setAimDropdownOpen(false)
+    else
+        populateAimDropdown()
+        setAimDropdownOpen(true)
+    end
+end)
+
+local aimCfgRow = Instance.new("Frame")
+aimCfgRow.LayoutOrder = 4
+aimCfgRow.Size = UDim2.new(1, 0, 0, 28)
+aimCfgRow.BackgroundTransparency = 1
+aimCfgRow.Parent = aimPage
+
+local aimKeyBtn = Instance.new("TextButton")
+aimKeyBtn.Size = UDim2.new(0.5, -3, 1, 0)
+aimKeyBtn.Position = UDim2.new(0, 0, 0, 0)
+aimKeyBtn.BackgroundColor3 = Color3.fromRGB(44, 48, 60)
+aimKeyBtn.TextColor3 = Color3.fromRGB(235, 240, 250)
+aimKeyBtn.Font = Enum.Font.GothamSemibold
+aimKeyBtn.TextSize = 11
+aimKeyBtn.BorderSizePixel = 0
+aimKeyBtn.Text = "Aim Key: " .. formatBindKey(State.AimKey)
+aimKeyBtn.Parent = aimCfgRow
+Instance.new("UICorner", aimKeyBtn).CornerRadius = UDim.new(0, 6)
+makeCardStroke(aimKeyBtn)
+
+local aimFloatToggleBtn = Instance.new("TextButton")
+aimFloatToggleBtn.Size = UDim2.new(0.5, -3, 1, 0)
+aimFloatToggleBtn.Position = UDim2.new(0.5, 3, 0, 0)
+aimFloatToggleBtn.BackgroundColor3 = State.AimFloatVisible and Color3.fromRGB(39, 174, 96) or Color3.fromRGB(38, 40, 48)
+aimFloatToggleBtn.TextColor3 = Color3.fromRGB(235, 240, 250)
+aimFloatToggleBtn.Font = Enum.Font.GothamSemibold
+aimFloatToggleBtn.TextSize = 11
+aimFloatToggleBtn.BorderSizePixel = 0
+aimFloatToggleBtn.Text = State.AimFloatVisible and "Float Aim: ON" or "Float Aim: OFF"
+aimFloatToggleBtn.Parent = aimCfgRow
+Instance.new("UICorner", aimFloatToggleBtn).CornerRadius = UDim.new(0, 6)
+makeCardStroke(aimFloatToggleBtn)
+
+aimFloatToggleBtn.MouseButton1Click:Connect(function()
+    State.AimFloatVisible = not State.AimFloatVisible
+    aimFloatBtn.Visible = State.AimFloatVisible
+    aimFloatToggleBtn.BackgroundColor3 = State.AimFloatVisible and Color3.fromRGB(39, 174, 96) or Color3.fromRGB(38, 40, 48)
+    aimFloatToggleBtn.Text = State.AimFloatVisible and "Float Aim: ON" or "Float Aim: OFF"
     saveConfig()
 end)
 
--- 2. ESP Highlight toggle
-makeToggle("ESP Highlight", 2, State.EspPlayer, function(v, skipSave)
-    State.EspPlayer = v
-    if v then
-        updateEspPlayers()
-    else
-        clearAllEsp()
-    end
-    if not skipSave then
-        saveConfig()
-    end
-end)
+-- HITBOX controls in Aim tab
+makeSection(aimPage, 5, "HITBOX")
 
--- 3. Hitbox toggle
-makeToggle("Hitbox", 3, State.Hitbox, function(v, skipSave)
+local function syncHitboxFloat()
+    hbFloatBtn.BackgroundColor3 = State.Hitbox and Color3.fromRGB(0, 140, 215) or Color3.fromRGB(36, 41, 54)
+    hbFloatBtn.Text = State.Hitbox and "HB: ON" or "HB: OFF"
+end
+
+local _, setHitboxToggle = makeToggle(aimPage, "Hitbox", 6, State.Hitbox, function(v, skipSave)
     State.Hitbox = v
     refreshAllHitboxes()
+    syncHitboxFloat()
     if not skipSave then
         saveConfig()
     end
+end, Color3.fromRGB(0, 155, 235))
+
+makeDraggable(hbFloatBtn, hbFloatBtn, function()
+    setHitboxToggle(not State.Hitbox, false)
 end)
 
--- 4. Hitbox Size row (- / TextBox / +)
+local hbCfgRow = Instance.new("Frame")
+hbCfgRow.LayoutOrder = 7
+hbCfgRow.Size = UDim2.new(1, 0, 0, 28)
+hbCfgRow.BackgroundTransparency = 1
+hbCfgRow.Parent = aimPage
+
+local hbKeyBtn = Instance.new("TextButton")
+hbKeyBtn.Size = UDim2.new(0.5, -3, 1, 0)
+hbKeyBtn.Position = UDim2.new(0, 0, 0, 0)
+hbKeyBtn.BackgroundColor3 = Color3.fromRGB(44, 48, 60)
+hbKeyBtn.TextColor3 = Color3.fromRGB(235, 240, 250)
+hbKeyBtn.Font = Enum.Font.GothamSemibold
+hbKeyBtn.TextSize = 11
+hbKeyBtn.BorderSizePixel = 0
+hbKeyBtn.Text = "HB Key: " .. formatBindKey(State.HitboxKey)
+hbKeyBtn.Parent = hbCfgRow
+Instance.new("UICorner", hbKeyBtn).CornerRadius = UDim.new(0, 6)
+makeCardStroke(hbKeyBtn)
+
+local hbFloatToggleBtn = Instance.new("TextButton")
+hbFloatToggleBtn.Size = UDim2.new(0.5, -3, 1, 0)
+hbFloatToggleBtn.Position = UDim2.new(0.5, 3, 0, 0)
+hbFloatToggleBtn.BackgroundColor3 = State.HitboxFloatVisible and Color3.fromRGB(39, 174, 96) or Color3.fromRGB(38, 40, 48)
+hbFloatToggleBtn.TextColor3 = Color3.fromRGB(235, 240, 250)
+hbFloatToggleBtn.Font = Enum.Font.GothamSemibold
+hbFloatToggleBtn.TextSize = 11
+hbFloatToggleBtn.BorderSizePixel = 0
+hbFloatToggleBtn.Text = State.HitboxFloatVisible and "Float HB: ON" or "Float HB: OFF"
+hbFloatToggleBtn.Parent = hbCfgRow
+Instance.new("UICorner", hbFloatToggleBtn).CornerRadius = UDim.new(0, 6)
+makeCardStroke(hbFloatToggleBtn)
+
+hbFloatToggleBtn.MouseButton1Click:Connect(function()
+    State.HitboxFloatVisible = not State.HitboxFloatVisible
+    hbFloatBtn.Visible = State.HitboxFloatVisible
+    hbFloatToggleBtn.BackgroundColor3 = State.HitboxFloatVisible and Color3.fromRGB(39, 174, 96) or Color3.fromRGB(38, 40, 48)
+    hbFloatToggleBtn.Text = State.HitboxFloatVisible and "Float HB: ON" or "Float HB: OFF"
+    saveConfig()
+end)
+
 local sizeRow = Instance.new("Frame")
-sizeRow.LayoutOrder = 4
+sizeRow.LayoutOrder = 8
 sizeRow.Size = UDim2.new(1, 0, 0, 28)
 sizeRow.BackgroundTransparency = 1
-sizeRow.Parent = body
+sizeRow.Parent = aimPage
 
 local minusBtn = Instance.new("TextButton")
 minusBtn.Size = UDim2.new(0, 48, 1, 0)
 minusBtn.Position = UDim2.new(0, 0, 0, 0)
-minusBtn.BackgroundColor3 = Color3.fromRGB(45, 52, 70)
+minusBtn.BackgroundColor3 = Color3.fromRGB(44, 48, 60)
 minusBtn.Text = "-"
 minusBtn.TextColor3 = Color3.new(1, 1, 1)
 minusBtn.Font = Enum.Font.GothamBold
@@ -1343,11 +1987,12 @@ minusBtn.TextSize = 15
 minusBtn.BorderSizePixel = 0
 minusBtn.Parent = sizeRow
 Instance.new("UICorner", minusBtn).CornerRadius = UDim.new(0, 6)
+makeCardStroke(minusBtn)
 
 local sizeBox = Instance.new("TextBox")
 sizeBox.Size = UDim2.new(1, -108, 1, 0)
 sizeBox.Position = UDim2.new(0, 54, 0, 0)
-sizeBox.BackgroundColor3 = Color3.fromRGB(26, 30, 39)
+sizeBox.BackgroundColor3 = Color3.fromRGB(30, 32, 40)
 sizeBox.Text = tostring(State.HitboxSize)
 sizeBox.ClearTextOnFocus = false
 sizeBox.PlaceholderText = "Hitbox Size (1-50)"
@@ -1357,11 +2002,12 @@ sizeBox.TextSize = 12
 sizeBox.BorderSizePixel = 0
 sizeBox.Parent = sizeRow
 Instance.new("UICorner", sizeBox).CornerRadius = UDim.new(0, 6)
+makeCardStroke(sizeBox)
 
 local plusBtn = Instance.new("TextButton")
 plusBtn.Size = UDim2.new(0, 48, 1, 0)
 plusBtn.Position = UDim2.new(1, -48, 0, 0)
-plusBtn.BackgroundColor3 = Color3.fromRGB(45, 52, 70)
+plusBtn.BackgroundColor3 = Color3.fromRGB(44, 48, 60)
 plusBtn.Text = "+"
 plusBtn.TextColor3 = Color3.new(1, 1, 1)
 plusBtn.Font = Enum.Font.GothamBold
@@ -1369,6 +2015,7 @@ plusBtn.TextSize = 15
 plusBtn.BorderSizePixel = 0
 plusBtn.Parent = sizeRow
 Instance.new("UICorner", plusBtn).CornerRadius = UDim.new(0, 6)
+makeCardStroke(plusBtn)
 
 minusBtn.MouseButton1Click:Connect(function()
     State.HitboxSize = math.max(1, State.HitboxSize - 1)
@@ -1396,27 +2043,31 @@ sizeBox.FocusLost:Connect(function()
     end
 end)
 
--- 5. Hitbox Transparency Slider
 local sliderWrap = Instance.new("Frame")
-sliderWrap.LayoutOrder = 5
-sliderWrap.Size = UDim2.new(1, 0, 0, 30)
-sliderWrap.BackgroundTransparency = 1
-sliderWrap.Parent = body
+sliderWrap.LayoutOrder = 9
+sliderWrap.Size = UDim2.new(1, 0, 0, 34)
+sliderWrap.BackgroundColor3 = Color3.fromRGB(38, 40, 48)
+sliderWrap.BackgroundTransparency = 0.2
+sliderWrap.BorderSizePixel = 0
+sliderWrap.Parent = aimPage
+Instance.new("UICorner", sliderWrap).CornerRadius = UDim.new(0, 7)
+makeCardStroke(sliderWrap)
 
 local transLbl = Instance.new("TextLabel")
-transLbl.Size = UDim2.new(1, 0, 0, 14)
+transLbl.Size = UDim2.new(1, -20, 0, 16)
+transLbl.Position = UDim2.new(0, 10, 0, 2)
 transLbl.BackgroundTransparency = 1
 transLbl.Text = string.format("Hitbox Transparency: %.2f", State.HitboxTransparency)
-transLbl.TextColor3 = Color3.fromRGB(190, 200, 220)
+transLbl.TextColor3 = Color3.fromRGB(205, 210, 224)
 transLbl.Font = Enum.Font.Gotham
 transLbl.TextSize = 11
 transLbl.TextXAlignment = Enum.TextXAlignment.Left
 transLbl.Parent = sliderWrap
 
 local sliderBar = Instance.new("Frame")
-sliderBar.Size = UDim2.new(1, -12, 0, 8)
-sliderBar.Position = UDim2.new(0, 6, 0, 18)
-sliderBar.BackgroundColor3 = Color3.fromRGB(50, 56, 72)
+sliderBar.Size = UDim2.new(1, -20, 0, 6)
+sliderBar.Position = UDim2.new(0, 10, 0, 22)
+sliderBar.BackgroundColor3 = Color3.fromRGB(62, 66, 78)
 sliderBar.BorderSizePixel = 0
 sliderBar.Parent = sliderWrap
 Instance.new("UICorner", sliderBar).CornerRadius = UDim.new(1, 0)
@@ -1429,8 +2080,8 @@ sliderFill.Parent = sliderBar
 Instance.new("UICorner", sliderFill).CornerRadius = UDim.new(1, 0)
 
 local sliderKnob = Instance.new("Frame")
-sliderKnob.Size = UDim2.new(0, 14, 0, 14)
-sliderKnob.Position = UDim2.new(1 - State.HitboxTransparency, -7, 0.5, -7)
+sliderKnob.Size = UDim2.new(0, 12, 0, 12)
+sliderKnob.Position = UDim2.new(1 - State.HitboxTransparency, -6, 0.5, -6)
 sliderKnob.BackgroundColor3 = Color3.new(1, 1, 1)
 sliderKnob.BorderSizePixel = 0
 sliderKnob.Parent = sliderBar
@@ -1442,7 +2093,7 @@ do
         local rel = math.clamp((posX - sliderBar.AbsolutePosition.X) / math.max(1, sliderBar.AbsoluteSize.X), 0, 1)
         State.HitboxTransparency = 1 - rel
         sliderFill.Size = UDim2.new(rel, 0, 1, 0)
-        sliderKnob.Position = UDim2.new(rel, -7, 0.5, -7)
+        sliderKnob.Position = UDim2.new(rel, -6, 0.5, -6)
         transLbl.Text = string.format("Hitbox Transparency: %.2f", State.HitboxTransparency)
         if State.Hitbox then
             refreshAllHitboxes()
@@ -1467,19 +2118,125 @@ do
     end))
 end
 
--- 6. Hop Server (Random) button
-local hopBtn = Instance.new("TextButton")
-hopBtn.LayoutOrder = 6
-hopBtn.Size = UDim2.new(1, 0, 0, 28)
-hopBtn.BackgroundColor3 = Color3.fromRGB(41, 128, 185)
-hopBtn.TextColor3 = Color3.fromRGB(235, 240, 250)
-hopBtn.Font = Enum.Font.GothamSemibold
-hopBtn.TextSize = 12
-hopBtn.BorderSizePixel = 0
-hopBtn.Text = "Hop Server (Random)"
-hopBtn.Parent = body
-Instance.new("UICorner", hopBtn).CornerRadius = UDim.new(0, 6)
+-- Keybind handlers (shared between Aim and Hitbox)
+local function resetKeyBtnLabels()
+    aimKeyBtn.Text = "Aim Key: " .. formatBindKey(State.AimKey)
+    aimKeyBtn.BackgroundColor3 = Color3.fromRGB(44, 48, 60)
+    hbKeyBtn.Text = "HB Key: " .. formatBindKey(State.HitboxKey)
+    hbKeyBtn.BackgroundColor3 = Color3.fromRGB(44, 48, 60)
+end
 
+hbKeyBtn.MouseButton1Click:Connect(function()
+    resetKeyBtnLabels()
+    State.BindingTarget = "hitbox"
+    hbKeyBtn.Text = "Press key... (Esc=Off)"
+    hbKeyBtn.BackgroundColor3 = Color3.fromRGB(115, 75, 195)
+end)
+
+aimKeyBtn.MouseButton1Click:Connect(function()
+    resetKeyBtnLabels()
+    State.BindingTarget = "aim"
+    aimKeyBtn.Text = "Press key... (Esc=Off)"
+    aimKeyBtn.BackgroundColor3 = Color3.fromRGB(115, 75, 195)
+end)
+
+addConn(UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    if State.Destroyed then
+        return
+    end
+    if State.BindingTarget then
+        if input.UserInputType == Enum.UserInputType.Keyboard then
+            local val = ""
+            if input.KeyCode == Enum.KeyCode.Escape then
+                val = ""
+            elseif input.KeyCode == Enum.KeyCode.LeftControl or input.KeyCode == Enum.KeyCode.RightControl then
+                val = "Ctrl"
+            else
+                val = input.KeyCode.Name
+            end
+            if State.BindingTarget == "aim" then
+                State.AimKey = val
+            elseif State.BindingTarget == "hitbox" then
+                State.HitboxKey = val
+            end
+            State.BindingTarget = nil
+            resetKeyBtnLabels()
+            saveConfig()
+        end
+        return
+    end
+    if not gameProcessed and input.UserInputType == Enum.UserInputType.Keyboard then
+        if matchesBindKey(State.AimKey, input.KeyCode) then
+            setAimToggle(not State.AimEnabled, true)
+        end
+        if matchesBindKey(State.HitboxKey, input.KeyCode) then
+            setHitboxToggle(not State.Hitbox, false)
+        end
+    end
+end))
+
+addConn(RunService.RenderStepped:Connect(function()
+    if State.Destroyed or not State.AimEnabled then
+        return
+    end
+    local cam = workspace.CurrentCamera
+    local targetPart = getAimTargetPart()
+    if cam and targetPart then
+        cam.CFrame = CFrame.lookAt(cam.CFrame.Position, targetPart.Position)
+    end
+end))
+
+-- ==================== TAB 2: VISUAL ====================
+makeSection(visualPage, 1, "PLAYER ESP")
+
+makeToggle(visualPage, "ESP Highlight", 2, State.EspPlayer, function(v, skipSave)
+    State.EspPlayer = v
+    if v then
+        updateEspPlayers()
+    else
+        clearAllEsp()
+    end
+    if not skipSave then
+        saveConfig()
+    end
+end, Color3.fromRGB(235, 85, 85))
+
+makeToggle(visualPage, "Show Username", 3, State.ShowUsername, function(v, skipSave)
+    State.ShowUsername = v
+    if v then
+        updateNameTags()
+    else
+        clearAllNameTags()
+    end
+    if not skipSave then
+        saveConfig()
+    end
+end, Color3.fromRGB(76, 165, 255))
+
+-- ==================== TAB 3: MISC ====================
+makeSection(miscPage, 1, "PERFORMANCE")
+
+local boostModes = { "OFF", "Normal", "Ultra" }
+local boostColors = {
+    OFF = Color3.fromRGB(42, 46, 56),
+    Normal = Color3.fromRGB(39, 174, 96),
+    Ultra = Color3.fromRGB(230, 126, 34),
+}
+local boostIdx = table.find(boostModes, State.BoostMode) or 1
+local boostBtn = makeActionBtn(miscPage, 2, "Boost Fps: " .. State.BoostMode, boostColors[State.BoostMode] or boostColors.OFF)
+boostBtn.MouseButton1Click:Connect(function()
+    boostIdx = boostIdx % #boostModes + 1
+    local mode = boostModes[boostIdx]
+    State.BoostMode = mode
+    boostBtn.BackgroundColor3 = boostColors[mode]
+    boostBtn.Text = "Boost Fps: " .. mode
+    applyBoostFps(mode)
+    saveConfig()
+end)
+
+makeSection(miscPage, 3, "SERVER")
+
+local hopBtn = makeActionBtn(miscPage, 4, "Hop Server (Random)", Color3.fromRGB(41, 128, 185))
 hopBtn.MouseButton1Click:Connect(function()
     if State.HopBusy or State.Destroyed then
         return
@@ -1514,6 +2271,9 @@ hopBtn.MouseButton1Click:Connect(function()
         State.HopBusy = false
     end)
 end)
+
+-- Default tab
+selectTab("Aim")
 
 -- Mini FPS / Ping Counter badge (draggable, stays visible when menu is hidden)
 local statsBadge = Instance.new("Frame")
@@ -1586,24 +2346,27 @@ do
     end))
 end
 
--- Hide / Show button
-local hidden = false
+-- Hide / Minimize button (toggles main window; reopen via circular logo)
 hideBtn.MouseButton1Click:Connect(function()
-    hidden = not hidden
-    body.Visible = not hidden
-    main.Size = hidden and UDim2.new(0, 290, 0, 32) or UDim2.new(0, 290, 0, 244)
-    hideBtn.Text = hidden and "Show" or "Hide"
+    if aimDropdownOpen then
+        setAimDropdownOpen(false)
+    end
+    main.Visible = false
 end)
 
 -- Cleanup / Destroy UI
 local function cleanup()
     State.Destroyed = true
     State.EspPlayer = false
+    State.ShowUsername = false
     State.Hitbox = false
+    State.AimEnabled = false
+    State.BindingTarget = nil
     State.BoostMode = "OFF"
     State.BoostRunId += 1
     disconnectBoostConn()
     clearAllEsp()
+    clearAllNameTags()
     restoreAllHitboxes()
     for _, c in ipairs(State.Connections) do
         pcall(function()
@@ -1627,15 +2390,21 @@ end
 if State.EspPlayer then
     task.defer(updateEspPlayers)
 end
+if State.ShowUsername then
+    task.defer(updateNameTags)
+end
 if State.Hitbox then
     task.defer(refreshAllHitboxes)
 end
 
--- Periodic ESP Highlight & Hitbox sync loop
+-- Periodic ESP Highlight, Username & Hitbox sync loop
 task.spawn(function()
     while not State.Destroyed do
         if State.EspPlayer then
             pcall(updateEspPlayers)
+        end
+        if State.ShowUsername then
+            pcall(updateNameTags)
         end
         if State.Hitbox then
             pcall(refreshAllHitboxes)
